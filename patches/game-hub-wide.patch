@@ -1,0 +1,295 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHub.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHub.kt
+index 8d6d3eb..ed64293 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHub.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHub.kt
+@@ -90,6 +90,13 @@ internal fun SpaceGameHub(
+             val portraitArtwork = shouldUseSpacePortraitArtwork(tvProfile, LocalConfiguration.current.smallestScreenWidthDp)
+             val galleryWidth = minOf(if (narrow) 280.dp else 520.dp,
+                 (maxHeight - if (compact) 212.dp else 276.dp).coerceAtLeast(120.dp) * (16f / 9f))
++            if (!tvProfile && !narrow) {
++                SpaceGameHubWide(game, favorite, defaultVariantId, screenshots, playRequester, launch, onFavorite,
++                    connectedTvName, onAddToLibrary, removeLabel, removeEnabled, onRemove,
++                    hasRemoveConfirmation = removeConfirmationText != null,
++                    onRequestRemove = { confirmRemove = true }, onDismiss = onDismiss)
++                return@BoxWithConstraints
++            }
+             SpaceSceneBackdrop(gameTvBannerImageUrl(context, game))
+             Column(Modifier.fillMaxSize().spaceArrival(game.id).padding(if (compact || narrow) 22.dp else 36.dp)) {
+                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
+new file mode 100644
+index 0000000..efb077d
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
+@@ -0,0 +1,271 @@
++package com.opencloudgaming.opennow
++
++import android.content.Intent
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.lazy.LazyRow
++import androidx.compose.foundation.lazy.items
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.Favorite
++import androidx.compose.material.icons.filled.Share
++import androidx.compose.material.icons.filled.SportsEsports
++import androidx.compose.material.icons.outlined.FavoriteBorder
++import androidx.compose.material3.Icon
++import androidx.compose.material3.Text
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.focus.FocusRequester
++import androidx.compose.ui.focus.focusRequester
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextDecoration
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++
++private enum class HubTab { Overview, Gallery, Details }
++
++/**
++ * Two-column "Game Hub" layout for phones in landscape and tablets:
++ * identity + actions on the left, glass cards (about / details / gallery) on the right.
++ */
++@Composable
++internal fun SpaceGameHubWide(
++    game: GameInfo,
++    favorite: Boolean,
++    defaultVariantId: String?,
++    screenshots: List<String>,
++    playRequester: FocusRequester,
++    launch: (GameDetailsLaunchAction) -> Unit,
++    onFavorite: (String) -> Unit,
++    connectedTvName: String?,
++    onAddToLibrary: (() -> Unit)?,
++    removeLabel: String?,
++    removeEnabled: Boolean,
++    onRemove: (() -> Unit)?,
++    hasRemoveConfirmation: Boolean,
++    onRequestRemove: () -> Unit,
++    onDismiss: () -> Unit,
++) {
++    val context = LocalContext.current
++    val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
++    var tab by remember(game.id) { mutableStateOf(HubTab.Overview) }
++    val tabs = remember(screenshots) {
++        buildList {
++            add(HubTab.Overview)
++            if (screenshots.isNotEmpty()) add(HubTab.Gallery)
++            add(HubTab.Details)
++        }
++    }
++    val galleryLabel = stringResource(R.string.space_ui_gallery)
++
++    SpaceSceneBackdrop(gameTvBannerImageUrl(context, game))
++    Row(
++        Modifier.fillMaxSize().spaceArrival(game.id).padding(if (compact) 22.dp else 36.dp).testTag("space-game-hub-wide"),
++        horizontalArrangement = Arrangement.spacedBy(if (compact) 20.dp else 32.dp),
++    ) {
++        // ---- Left: identity and actions ----
++        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp)) {
++            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
++                SpaceBackButton(Modifier.testTag("space-hub-back"), onClick = onDismiss)
++                HubBadge()
++            }
++            Spacer(Modifier.weight(1f))
++            Text(
++                game.title, color = SpaceWhite, fontSize = if (compact) 34.sp else 52.sp,
++                lineHeight = if (compact) 38.sp else 56.sp, fontWeight = FontWeight.Bold,
++                maxLines = 3, overflow = TextOverflow.Ellipsis,
++            )
++            game.publisherName?.takeIf { it.isNotBlank() }?.let { author ->
++                Text(author, color = SpaceIce, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
++                    modifier = Modifier.testTag("space-hub-author"))
++            }
++            val meta = remember(game) {
++                buildList {
++                    addAll(game.genres.map(::formatGameMetadataLabel).filterNot(::isNoisyGameTag).distinct().take(2))
++                    game.contentRatings.firstOrNull()?.takeIf { it.isNotBlank() }?.let { add(it) }
++                }
++            }
++            if (meta.isNotEmpty()) {
++                Text(meta.joinToString("  •  "), color = SpaceMuted, fontSize = 15.sp, maxLines = 1,
++                    overflow = TextOverflow.Ellipsis)
++            }
++            Row(Modifier.testTag("space-hub-actions"), horizontalArrangement = Arrangement.spacedBy(12.dp),
++                verticalAlignment = Alignment.CenterVertically) {
++                val playLabel = stringResource(
++                    if (game.requiresMembershipUpgrade()) R.string.catalog_upgrade_to_play else R.string.action_play)
++                SpaceControl(playLabel, Modifier.focusRequester(playRequester).testTag("space-hub-play"),
++                    filled = true, minHeight = 52.dp, onClick = { launch(GameDetailsLaunchAction.Play) }) {
++                    Icon(Icons.Filled.SportsEsports, null, tint = SpaceInk, modifier = Modifier.size(22.dp))
++                    Spacer(Modifier.width(10.dp))
++                    Text(playLabel.uppercase(), color = SpaceInk, fontSize = 15.sp, fontWeight = FontWeight.Bold,
++                        maxLines = 1)
++                }
++                SpaceIconButton(
++                    if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
++                    stringResource(if (favorite) R.string.controller_action_unfavorite else R.string.controller_action_favorite),
++                    Modifier.testTag("space-hub-favorite"), active = favorite, size = 52.dp,
++                    onClick = { onFavorite(game.id) },
++                )
++                SpaceIconButton(Icons.Filled.Share, "Share", Modifier.testTag("space-hub-share"), size = 52.dp) {
++                    val link = gameStoreDetails(game).firstNotNullOfOrNull { it.url }
++                    val text = if (link != null) "${game.title}\n$link" else game.title
++                    runCatching {
++                        val send = Intent(Intent.ACTION_SEND).apply {
++                            type = "text/plain"
++                            putExtra(Intent.EXTRA_TEXT, text)
++                        }
++                        context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
++                    }
++                }
++                if (connectedTvName != null) {
++                    SpaceControl(stringResource(R.string.action_play_on_tv, connectedTvName), minHeight = 52.dp,
++                        onClick = { launch(GameDetailsLaunchAction.PlayOnTv) })
++                }
++            }
++            OwnershipStatusRow(game, compact = true)
++            GameAvailabilityBanner(game.availability(defaultVariantId), compact = true)
++        }
++
++        // ---- Right: tabs + glass cards ----
++        Column(Modifier.weight(1.05f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
++            Row(Modifier.align(Alignment.End).clip(RoundedCornerShape(50)).background(SpaceWhite.copy(alpha = .10f))
++                .border(1.dp, SpaceWhite.copy(alpha = .16f), RoundedCornerShape(50)).padding(4.dp),
++                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
++                tabs.forEach { item ->
++                    val label = when (item) {
++                        HubTab.Overview -> stringResource(R.string.space_ui_overview)
++                        HubTab.Gallery -> galleryLabel
++                        HubTab.Details -> stringResource(R.string.common_details)
++                    }
++                    SpaceControl(label, Modifier.testTag("space-hub-tab-${item.name}"), active = tab == item,
++                        onClick = { tab = item })
++                }
++            }
++            val scroll = rememberScrollState()
++            LaunchedEffect(tab, game.id) { scroll.scrollTo(0) }
++            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).testTag("space-hub-scroll"),
++                verticalArrangement = Arrangement.spacedBy(14.dp)) {
++                when (tab) {
++                    HubTab.Overview -> {
++                        HubAboutCard(game)
++                        HubFactsCard(game, limit = 6)
++                        if (screenshots.isNotEmpty()) HubGalleryCard(game, screenshots, galleryLabel)
++                    }
++                    HubTab.Gallery -> HubCard {
++                        Text("$galleryLabel (${screenshots.size})", color = SpaceWhite, fontSize = 18.sp,
++                            fontWeight = FontWeight.SemiBold)
++                        screenshots.forEach { url ->
++                            UrlImage(gameTvBannerImageUrl(context, game.copy(tvBannerUrl = url)),
++                                Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp))
++                                    .testTag("space-gallery-image"))
++                        }
++                    }
++                    HubTab.Details -> HubCard { SpaceGameDetails(game, defaultVariantId) }
++                }
++                onAddToLibrary?.let { add ->
++                    SpaceControl(stringResource(R.string.boosteroid_add_game), onClick = add)
++                }
++                if (removeLabel != null && removeEnabled && onRemove != null) {
++                    SpaceControl(removeLabel, onClick = { if (hasRemoveConfirmation) onRequestRemove() else onRemove() })
++                }
++                Spacer(Modifier.height(24.dp))
++            }
++        }
++    }
++}
++
++@Composable
++private fun HubBadge() {
++    Row(Modifier.clip(RoundedCornerShape(50)).background(SpaceWhite.copy(alpha = .10f))
++        .border(1.dp, SpaceWhite.copy(alpha = .16f), RoundedCornerShape(50))
++        .padding(horizontal = 14.dp, vertical = 9.dp),
++        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++        Box(Modifier.size(16.dp).clip(RoundedCornerShape(5.dp)).background(SpaceIce))
++        Text("OpenNow", color = SpaceWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
++        Text("•  Game Hub", color = SpaceMuted, fontSize = 14.sp)
++    }
++}
++
++@Composable
++private fun HubCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
++    val shape = RoundedCornerShape(20.dp)
++    Column(modifier.fillMaxWidth().clip(shape).background(Color.Black.copy(alpha = .38f))
++        .border(1.dp, SpaceWhite.copy(alpha = .14f), shape).padding(18.dp),
++        verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
++}
++
++@Composable
++private fun HubAboutCard(game: GameInfo) {
++    val description = remember(game) { gameDescriptionForDetails(game) }
++        ?: stringResource(R.string.catalog_no_description)
++    var expanded by remember(game.id) { mutableStateOf(false) }
++    var canExpand by remember(description) { mutableStateOf(false) }
++    HubCard {
++        Text(stringResource(R.string.space_ui_about_game), color = SpaceWhite, fontSize = 18.sp,
++            fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("space-hub-about"))
++        Text(description, color = SpaceMuted, fontSize = 14.sp, lineHeight = 22.sp,
++            maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
++            onTextLayout = { if (!expanded) canExpand = it.hasVisualOverflow },
++            modifier = Modifier.fillMaxWidth().testTag("space-hub-description"))
++        if (canExpand || expanded) {
++            Text(stringResource(if (expanded) R.string.space_ui_show_less else R.string.space_ui_show_more),
++                color = SpaceWhite, fontSize = 13.sp, textDecoration = TextDecoration.Underline,
++                modifier = Modifier.clickable { expanded = !expanded }.testTag("space-hub-description-toggle"))
++        }
++    }
++}
++
++@Composable
++private fun HubFactsCard(game: GameInfo, limit: Int) {
++    val genresLabel = stringResource(R.string.space_ui_genres)
++    val facts = remember(game, genresLabel) {
++        buildList {
++            val genres = game.genres.map(::formatGameMetadataLabel).filterNot(::isNoisyGameTag).distinct().joinToString(" / ")
++            if (genres.isNotBlank()) add(GameDetailRow(genresLabel, genres))
++            addAll(gameDetailRows(game).filter { it.label != "App ID" && it.label != "Store" && it.label != "Stores" })
++        }.take(limit)
++    }
++    if (facts.isEmpty()) return
++    HubCard {
++        Text(stringResource(R.string.space_ui_game_details), color = SpaceWhite, fontSize = 18.sp,
++            fontWeight = FontWeight.SemiBold)
++        facts.chunked(2).forEach { pair ->
++            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
++                pair.forEach { fact ->
++                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
++                        Text(fact.label, color = SpaceMuted, fontSize = 12.sp)
++                        Text(fact.value, color = SpaceWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
++                            maxLines = 2, overflow = TextOverflow.Ellipsis)
++                    }
++                }
++                if (pair.size == 1) Spacer(Modifier.weight(1f))
++            }
++        }
++    }
++}
++
++@Composable
++private fun HubGalleryCard(game: GameInfo, screenshots: List<String>, galleryLabel: String) {
++    val context = LocalContext.current
++    HubCard {
++        Text("$galleryLabel (${screenshots.size})", color = SpaceWhite, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
++        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++            items(screenshots, key = { it }) { url ->
++                UrlImage(gameTvBannerImageUrl(context, game.copy(tvBannerUrl = url)),
++                    Modifier.width(168.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))
++                        .testTag("space-gallery-image"))
++            }
++        }
++    }
++}
