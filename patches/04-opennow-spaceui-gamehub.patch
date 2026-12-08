@@ -1,0 +1,305 @@
+From 0c3e7480f0a8c7010ddc8f26d3f79abef667fe88 Mon Sep 17 00:00:00 2001
+From: OpenNOW mod <mod@example.com>
+Date: Tue, 8 Dec 2026 23:31:20 +0000
+Subject: [PATCH] SpaceUI: GameHub-style home (landscape cards, LB/RB badges,
+ status icons, dark buttons)
+
+- Landscape rail cards with white outline and an 'A Play Game' hint on the focused card
+- LB/RB badges around the tabs, bold selected tab
+- Controller, network and battery icons beside the clock
+- Smaller semi-bold hero title with a cloud glyph; dark rounded-rectangle buttons
+---
+ .../com/opencloudgaming/opennow/SpaceUi.kt    | 158 +++++++++++++++---
+ 1 file changed, 139 insertions(+), 19 deletions(-)
+
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index bd77d64..21ab141 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -30,6 +30,13 @@ import androidx.compose.material.icons.outlined.VideoLibrary
+ import androidx.compose.material.icons.outlined.Settings
+ import androidx.compose.material.icons.outlined.Search
+ import androidx.compose.material.icons.outlined.SportsEsports
++import androidx.compose.material.icons.outlined.BatteryAlert
++import androidx.compose.material.icons.outlined.BatteryChargingFull
++import androidx.compose.material.icons.outlined.BatteryFull
++import androidx.compose.material.icons.outlined.Cloud
++import androidx.compose.material.icons.outlined.SignalCellularAlt
++import androidx.compose.material.icons.outlined.Wifi
++import androidx.compose.material.icons.outlined.WifiOff
+ import androidx.compose.material3.Icon
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Text
+@@ -264,7 +271,10 @@ internal fun SpaceUiScreen(
+                         SpaceControl(stringResource(R.string.space_ui_refresh), horizontalPadding = 12.dp, onClick = onRefresh) {
+                             Icon(Icons.Outlined.Refresh, null, Modifier.size(20.dp))
+                         }
+-                    } else SpaceClock()
++                    } else {
++                        SpaceStatusIcons()
++                        SpaceClock()
++                    }
+                 }
+             }
+             if (portrait) {
+@@ -326,13 +336,14 @@ internal fun SpaceUiScreen(
+                     // Small tiles with one enlarged focused tile, like a console home screen.
+                     val railBase = if (portraitRail) (maxHeight * .20f).coerceIn(68.dp, 116.dp)
+                         else if (compact) (maxHeight * .22f).coerceIn(56.dp, 70.dp) else 120.dp
+-                    val railFocused = railBase * 1.9f
++                    val railFocused = railBase * 1.6f
+                     val showHero = maxHeight >= 260.dp
+                     val showRailTitle = !compact && maxHeight >= 420.dp
+                     Column(Modifier.fillMaxSize().testTag("space-discover-scroll")
+                         .spaceArrival("discover-rail").verticalScroll(discoveryScroll).padding(bottom = 16.dp)) {
+                         if (state.activeSession != null) SpaceControl(stringResource(R.string.action_resume), onClick = onResumeSession)
+                         if (games.isNotEmpty()) {
++                            val railLaunchHint = stringResource(R.string.space_ui_play_game)
+                             LazyRow(state = listState, modifier = Modifier.fillMaxWidth().focusGroup().testTag("space-game-rail")
+                                 .onPreviewKeyEvent { event ->
+                                     if (inputEnabled && event.key == Key.DirectionDown) {
+@@ -348,12 +359,19 @@ internal fun SpaceUiScreen(
+                                         animationSpec = if (reduceMotion) androidx.compose.animation.core.snap<Dp>()
+                                             else androidx.compose.animation.core.tween<Dp>(180),
+                                         label = "space-rail-tile-size")
++                                    val tileAspect by androidx.compose.animation.core.animateFloatAsState(
++                                        targetValue = if (isSelected) 1.6f else 1.25f,
++                                        animationSpec = if (reduceMotion) androidx.compose.animation.core.snap<Float>()
++                                            else androidx.compose.animation.core.tween<Float>(180),
++                                        label = "space-rail-tile-aspect")
+                                     SpaceGameTile(game = item, selected = isSelected,
+                                         compact = compact, reduceMotion = reduceMotion,
+                                         showPremiumMarker = state.settings.showPremiumMarker,
+                                         artworkSize = tileSize,
+-                                        artworkAspectRatio = 628f / 888f,
++                                        artworkAspectRatio = tileAspect,
+                                         showTitle = false,
++                                        cornerRadius = 22.dp,
++                                        launchHint = if (isSelected) railLaunchHint else null,
+                                         modifier = if (isSelected) Modifier.focusRequester(selectedRequester) else Modifier,
+                                         onFocused = {
+                                             if (state.page == AppPage.Library) librarySelectedId = item.id
+@@ -373,14 +391,16 @@ internal fun SpaceUiScreen(
+                                     verticalAlignment = Alignment.CenterVertically,
+                                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                     SpaceControl(playLabel, modifier = Modifier.testTag("space-play-game"),
+-                                        filled = true, minHeight = if (compact) 48.dp else 54.dp,
++                                        minHeight = if (compact) 48.dp else 54.dp,
+                                         horizontalPadding = 44.dp, enabled = inputEnabled,
++                                        containerColor = SpaceInk.copy(alpha = .92f), shapeRadius = 14.dp,
+                                         onClick = { onSelectGame(game) }) {
+-                                        Text(playLabel, color = SpaceInk, fontSize = if (compact) 15.sp else 18.sp,
++                                        Text(playLabel, color = SpaceWhite, fontSize = if (compact) 15.sp else 18.sp,
+                                             fontWeight = FontWeight.Medium)
+                                     }
+                                     SpaceControl(browseLabel, modifier = Modifier.testTag("space-browse-all"),
+-                                        minHeight = if (compact) 48.dp else 54.dp, horizontalPadding = 12.dp,
++                                        minHeight = if (compact) 48.dp else 54.dp, horizontalPadding = 18.dp,
++                                        containerColor = SpaceInk.copy(alpha = .92f), shapeRadius = 14.dp,
+                                         enabled = inputEnabled, onClick = { discoverCatalog = true }) {
+                                         Icon(Icons.Outlined.MoreHoriz, contentDescription = null, modifier = Modifier.size(22.dp))
+                                     }
+@@ -408,7 +428,9 @@ private fun SpaceNavigationTabs(page: AppPage, pages: List<AppPage>, portrait: B
+     onNavigate: (AppPage) -> Unit, modifier: Modifier = Modifier, settingsEntryRequester: FocusRequester, iconsOnly: Boolean = false) {
+     val plainText = !portrait && !iconsOnly
+     Row(modifier.then(if (portrait) Modifier else Modifier.horizontalScroll(rememberScrollState())),
++        verticalAlignment = Alignment.CenterVertically,
+         horizontalArrangement = Arrangement.spacedBy(if (portrait || iconsOnly) 4.dp else if (plainText) 6.dp else 14.dp)) {
++        if (plainText) SpaceShoulderBadge("LB")
+         pages.forEach { destination ->
+             val label = stringResource(when (destination) {
+                 AppPage.Home -> R.string.space_ui_discover
+@@ -436,20 +458,27 @@ private fun SpaceNavigationTabs(page: AppPage, pages: List<AppPage>, portrait: B
+                 } else if (plainText) {
+                     {
+                         Text(label, color = if (selectedTab) SpaceWhite else SpaceMuted,
+-                            fontSize = if (selectedTab) 20.sp else 17.sp, fontWeight = FontWeight.Normal)
++                            fontSize = if (selectedTab) 20.sp else 17.sp,
++                            fontWeight = if (selectedTab) FontWeight.Bold else FontWeight.Normal)
+                     }
+                 } else null)
+         }
++        if (plainText) SpaceShoulderBadge("RB")
+     }
+ }
+ 
+ @Composable
+ private fun SpaceDiscoveryHero(game: GameInfo, compact: Boolean, portrait: Boolean, showDescription: Boolean) {
+     val title: @Composable () -> Unit = {
+-        Text(game.title, color = SpaceWhite, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Light,
+-            fontSize = if (compact) 32.sp else if (portrait) 38.sp else 54.sp,
+-            lineHeight = if (compact) 36.sp else if (portrait) 44.sp else 58.sp,
+-            maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
++        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
++            Icon(Icons.Outlined.Cloud, contentDescription = null, tint = SpaceWhite,
++                modifier = Modifier.size(if (compact) 22.dp else 30.dp))
++            Text(game.title, color = SpaceWhite, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold,
++                fontSize = if (compact) 24.sp else if (portrait) 30.sp else 36.sp,
++                lineHeight = if (compact) 28.sp else if (portrait) 34.sp else 42.sp,
++                maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
++                modifier = Modifier.weight(1f, fill = false))
++        }
+         val metadata = spaceHeroMeta(game)
+         if (metadata.isNotBlank()) Text(metadata, color = SpaceMuted, fontSize = if (compact) 13.sp else 16.sp,
+             modifier = Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+@@ -536,14 +565,14 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+     showPremiumMarker: Boolean, modifier: Modifier, onFocused: () -> Unit, onClick: () -> Unit,
+     portraitArtwork: Boolean = false, fillWidth: Boolean = false,
+     artworkSize: Dp = if (compact) 98.dp else 134.dp, artworkAspectRatio: Float = 1f,
+-    showTitle: Boolean = true) {
++    showTitle: Boolean = true, cornerRadius: Dp = 14.dp, launchHint: String? = null) {
+     val premiumMarker = showPremiumMarker && game.hasPremiumMembershipMarker()
+     val premiumDescription = stringResource(R.string.catalog_premium_marker)
+     var focused by remember { mutableStateOf(false) }
+     val interaction = rememberSpaceInteraction(focused, tile = true, reduceMotion = reduceMotion)
+     val latestOnFocused by rememberUpdatedState(onFocused)
+     LaunchedEffect(interaction.hovered) { if (interaction.hovered) latestOnFocused() }
+-    val shape = RoundedCornerShape(14.dp)
++    val shape = RoundedCornerShape(cornerRadius)
+     val verticalArtwork = portraitArtwork || artworkAspectRatio < 1f
+     val focusManager = LocalFocusManager.current
+     // The focus target includes the frame's gutter, so scroll-to-focus cannot crop its glow at a list edge.
+@@ -563,10 +592,10 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+         Box((if (portraitArtwork || fillWidth) Modifier.fillMaxWidth().aspectRatio(if (portraitArtwork) 628f / 888f else 1f)
+             else Modifier.height(artworkSize).aspectRatio(artworkAspectRatio))
+             .testTag("space-game-art-${game.id}").then(interaction.modifier)
+-            .spaceFocusFrame(focused || interaction.hovered, 14.dp, hovered = interaction.hovered)
+-            .border(if (selected) 3.dp else 1.dp, if (selected) SpaceIce.copy(alpha = .8f) else SpaceWhite.copy(alpha = .16f), shape)) {
++            .spaceFocusFrame(focused || interaction.hovered, cornerRadius, hovered = interaction.hovered)
++            .border(if (selected) 3.dp else 1.dp, if (selected) (if (launchHint != null) SpaceWhite.copy(alpha = .92f) else SpaceIce.copy(alpha = .8f)) else SpaceWhite.copy(alpha = .16f), shape)) {
+             Box(Modifier.fillMaxSize().clip(shape).background(SpaceInk)) {
+-                UrlImage(catalogCardImageUrl(game, tvProfile = !verticalArtwork, requestWidth = if (verticalArtwork) 512 else 272), Modifier.fillMaxSize())
++                UrlImage(catalogCardImageUrl(game, tvProfile = !verticalArtwork, requestWidth = if (verticalArtwork || selected) 512 else 272), Modifier.fillMaxSize())
+                 if (showTitle) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, SpaceInk.copy(alpha = .92f)))))
+                 Box(Modifier.fillMaxSize().spaceTileHighlight(interaction.emphasis))
+                 if (showTitle) Text(game.title, color = SpaceWhite, fontSize = if (verticalArtwork) 14.sp else if (compact) 10.sp else 12.sp,
+@@ -574,6 +603,15 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+                     maxLines = if (compact && artworkSize < 80.dp && !verticalArtwork) 1 else 2, overflow = TextOverflow.Ellipsis,
+                     modifier = Modifier.align(Alignment.BottomStart).padding(if (compact && artworkSize < 80.dp && !verticalArtwork) 8.dp else 10.dp))
+                 if (premiumMarker) PremiumMembershipMarker(Modifier.align(Alignment.TopEnd).padding(6.dp))
++                if (launchHint != null && selected) Row(
++                    Modifier.align(Alignment.BottomStart).padding(10.dp).clip(RoundedCornerShape(50))
++                        .background(SpaceInk.copy(alpha = .55f)).padding(horizontal = 8.dp, vertical = 5.dp),
++                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                    Box(Modifier.size(22.dp).border(1.5.dp, SpaceWhite, CircleShape), contentAlignment = Alignment.Center) {
++                        Text("A", color = SpaceWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
++                    }
++                    Text(launchHint, color = SpaceWhite, fontSize = 14.sp, maxLines = 1)
++                }
+             }
+         }
+     }
+@@ -583,18 +621,20 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+ internal fun SpaceControl(label: String, modifier: Modifier = Modifier, active: Boolean = false,
+     filled: Boolean = false, rectangular: Boolean = false, enabled: Boolean = true, showFocusOutline: Boolean = true,
+     minHeight: Dp = if (filled) 52.dp else 48.dp, horizontalPadding: Dp = if (filled) 24.dp else 16.dp,
++    containerColor: Color? = null, shapeRadius: Dp? = null,
+     onClick: () -> Unit, content: (@Composable RowScope.() -> Unit)? = null) {
+     var focused by remember { mutableStateOf(false) }
+-    val interaction = rememberSpaceInteraction(focused, enabled = enabled, cornerRadius = if (rectangular) 4.dp else minHeight / 2,
++    val interaction = rememberSpaceInteraction(focused, enabled = enabled, cornerRadius = shapeRadius ?: if (rectangular) 4.dp else minHeight / 2,
+         showFocusOutline = showFocusOutline)
+-    val shape = RoundedCornerShape(if (rectangular) 4.dp else 50.dp)
++    val shape = RoundedCornerShape(shapeRadius ?: if (rectangular) 4.dp else 50.dp)
+     val focusManager = LocalFocusManager.current
+     Row(modifier.defaultMinSize(minHeight = minHeight, minWidth = if (filled) 132.dp else 48.dp)
+         .then(interaction.modifier)
+         .onFocusChanged { focused = it.isFocused }
+         .hoverable(interaction.source, enabled = enabled)
+         .graphicsLayer { alpha = if (enabled) 1f else .38f }
+-        .clip(shape).spaceControlSurface(interaction.emphasis, shape, filled, active, showFocusOutline)
++        .clip(shape).then(if (containerColor != null) Modifier.background(containerColor) else Modifier)
++        .spaceControlSurface(interaction.emphasis, shape, filled, active, showFocusOutline)
+         .onPreviewKeyEvent { event ->
+             handleDpadFocusMove(event, focusManager)
+         }
+@@ -617,6 +657,86 @@ private fun spaceHeroMeta(game: GameInfo): String = listOfNotNull(
+     "Cloud",
+ ).joinToString("  \u2022  ")
+ 
++@Composable
++private fun SpaceShoulderBadge(label: String) {
++    val badge = RoundedCornerShape(8.dp)
++    Box(Modifier.padding(horizontal = 6.dp).clip(badge).background(SpaceWhite.copy(alpha = .1f))
++        .border(1.dp, SpaceMuted.copy(alpha = .6f), badge).padding(horizontal = 8.dp, vertical = 3.dp),
++        contentAlignment = Alignment.Center) {
++        Text(label, color = SpaceMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
++    }
++}
++
++private data class SpaceDeviceStatus(
++    val controller: Boolean = false,
++    /** 0 = offline, 1 = Wi-Fi or Ethernet, 2 = mobile data. */
++    val network: Int = 0,
++    val charging: Boolean = false,
++    val batteryPercent: Int = -1,
++)
++
++private fun readSpaceDeviceStatus(context: android.content.Context): SpaceDeviceStatus {
++    val controller = runCatching {
++        android.view.InputDevice.getDeviceIds().any { id ->
++            val sources = android.view.InputDevice.getDevice(id)?.sources ?: 0
++            (sources and android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
++        }
++    }.getOrDefault(false)
++    val network = runCatching {
++        val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
++        val capabilities = manager?.getNetworkCapabilities(manager.activeNetwork)
++        when {
++            capabilities == null -> 0
++            capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
++                capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> 1
++            else -> 2
++        }
++    }.getOrDefault(0)
++    val battery = runCatching {
++        context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
++    }.getOrNull()
++    val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
++    val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1) ?: -1
++    val chargeState = battery?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
++    return SpaceDeviceStatus(
++        controller = controller,
++        network = network,
++        charging = chargeState == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
++            chargeState == android.os.BatteryManager.BATTERY_STATUS_FULL,
++        batteryPercent = if (level >= 0 && scale > 0) level * 100 / scale else -1,
++    )
++}
++
++/** Controller, network and battery glyphs beside the clock, like a console home screen. */
++@Composable
++private fun SpaceStatusIcons() {
++    val context = LocalContext.current
++    val status by produceState(initialValue = SpaceDeviceStatus(), key1 = context) {
++        while (true) {
++            value = readSpaceDeviceStatus(context)
++            delay(5_000L)
++        }
++    }
++    Row(Modifier.padding(horizontal = 6.dp).testTag("space-status-icons"), verticalAlignment = Alignment.CenterVertically,
++        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++        Box {
++            Icon(Icons.Outlined.SportsEsports, contentDescription = null, tint = SpaceWhite, modifier = Modifier.size(22.dp))
++            if (status.controller) Box(Modifier.size(8.dp).align(Alignment.TopEnd).clip(CircleShape)
++                .background(Color(0xFF37D67A)))
++        }
++        Icon(when (status.network) {
++            1 -> Icons.Outlined.Wifi
++            2 -> Icons.Outlined.SignalCellularAlt
++            else -> Icons.Outlined.WifiOff
++        }, contentDescription = null, tint = SpaceWhite, modifier = Modifier.size(22.dp))
++        Icon(when {
++            status.charging -> Icons.Outlined.BatteryChargingFull
++            status.batteryPercent in 0..15 -> Icons.Outlined.BatteryAlert
++            else -> Icons.Outlined.BatteryFull
++        }, contentDescription = null, tint = SpaceWhite, modifier = Modifier.size(22.dp))
++    }
++}
++
+ @Composable
+ private fun SpaceClock() {
+     val context = LocalContext.current
+-- 
+2.43.0
+
