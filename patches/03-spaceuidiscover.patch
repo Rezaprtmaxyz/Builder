@@ -1,7 +1,7 @@
 diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
 --- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
 +++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
-@@ -22,8 +22,6 @@ import androidx.compose.foundation.verticalScroll
+@@ -22,7 +22,5 @@ import androidx.compose.foundation.verticalScroll
  import androidx.compose.material.icons.Icons
  import androidx.compose.material.icons.outlined.Refresh
 -import androidx.compose.material.icons.outlined.MoreHoriz
@@ -9,7 +9,7 @@ diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/
  import androidx.compose.material.icons.outlined.GridView
  import androidx.compose.material.icons.outlined.Explore
  import androidx.compose.material.icons.outlined.VideoLibrary
-@@ -54,6 +52,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
+@@ -54,5 +52,6 @@ import androidx.compose.ui.platform.LocalWindowInfo
  import androidx.compose.ui.platform.testTag
  import androidx.compose.ui.res.stringResource
 +import androidx.compose.ui.res.painterResource
@@ -54,7 +54,7 @@ diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/
                                      }
                                  }
                              }
-@@ -433,8 +440,14 @@ private fun SpaceNavigationTabs(page: AppPage, pages: List<AppPage>, portrait:
+@@ -433,8 +440,15 @@ private fun SpaceNavigationTabs(page: AppPage, pages: List<AppPage>, portrait:
                      }
                  } else if (plainText) {
                      {
@@ -72,7 +72,7 @@ diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/
                      }
                  } else null)
          }
-@@ -570,7 +583,7 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+@@ -570,7 +584,7 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
                  if (showTitle) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, SpaceInk.copy(alpha = .92f)))))
                  Box(Modifier.fillMaxSize().spaceTileHighlight(interaction.emphasis))
 -                if (showTitle) Text(game.title, color = SpaceWhite, fontSize = if (verticalArtwork) 14.sp else if (compact) 10.sp else 12.sp,
@@ -83,7 +83,7 @@ diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/
 -                    modifier = Modifier.align(Alignment.BottomStart).padding(if (compact && artworkSize < 80.dp && !verticalArtwork) 8.dp else 10.dp))
 +                    modifier = Modifier.align(Alignment.BottomStart).padding(if (selected && verticalArtwork) 14.dp else if (compact && artworkSize < 80.dp && !verticalArtwork) 8.dp else 10.dp))
                  if (premiumMarker) PremiumMembershipMarker(Modifier.align(Alignment.TopEnd).padding(6.dp))
-@@ -631,24 +644,24 @@ private fun SpaceClock() {
+@@ -631,24 +645,24 @@ private fun SpaceClock() {
          }
      }
 -    Text(time, color = SpaceWhite, fontSize = 18.sp, modifier = Modifier.padding(horizontal = 10.dp).testTag("space-clock"))
@@ -117,7 +117,7 @@ diff --git a/android/app/src/main/res/drawable/ic_space_browse_grid.xml b/androi
 new file mode 100644
 --- /dev/null
 +++ b/android/app/src/main/res/drawable/ic_space_browse_grid.xml
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,34 @@
 +<vector xmlns:android="http://schemas.android.com/apk/res/android"
 +    android:width="24dp"
 +    android:height="24dp"
@@ -156,7 +156,7 @@ diff --git a/android/app/src/main/res/drawable/ic_space_menu_lines.xml b/android
 new file mode 100644
 --- /dev/null
 +++ b/android/app/src/main/res/drawable/ic_space_menu_lines.xml
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,12 @@
 +<vector xmlns:android="http://schemas.android.com/apk/res/android"
 +    android:width="24dp"
 +    android:height="24dp"
