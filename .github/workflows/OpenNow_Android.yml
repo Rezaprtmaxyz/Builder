@@ -43,7 +43,7 @@ on:
       tag:
         description: Release Tag
         required: true
-        default: v1.0.0-build-2
+        default: v1.0.0-build-4
 
       release_title:
         description: Release Title
@@ -61,7 +61,7 @@ on:
         default: |
           ## Changelog
           - Built with GitHub Actions
-          - Applied game-hub-wide patch
+          - Applied spaceui-ps5-style and game-hub-wide patches
 
 jobs:
   build:
@@ -99,14 +99,26 @@ jobs:
           echo "Target commit:"
           git log -1 --oneline
 
-      - name: Apply Game Hub Wide Patch
+      - name: Apply UI Patches
         shell: bash
         run: |
           set -euo pipefail
 
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/game-hub-wide.patch"
-          git -C source apply --check "$PATCH_FILE"
-          git -C source apply "$PATCH_FILE"
+          PATCHES=(
+            "spaceui-ps5-style.patch"
+            "game-hub-wide.patch"
+          )
+
+          for name in "${PATCHES[@]}"; do
+            PATCH_FILE="$GITHUB_WORKSPACE/patches/$name"
+            if [ ! -f "$PATCH_FILE" ]; then
+              echo "::error::Patch tidak ditemukan: $PATCH_FILE"
+              exit 1
+            fi
+            echo "Applying $name..."
+            git -C source apply --check "$PATCH_FILE"
+            git -C source apply "$PATCH_FILE"
+          done
 
       - name: Setup Java
         uses: actions/setup-java@v4
