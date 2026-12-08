@@ -43,7 +43,7 @@ on:
       tag:
         description: Release Tag
         required: true
-        default: v1.0.0-build-1
+        default: v1.0.0-build-2
 
       release_title:
         description: Release Title
@@ -61,7 +61,7 @@ on:
         default: |
           ## Changelog
           - Built with GitHub Actions
-          - Latest features included
+          - Applied game-hub-wide patch
 
 jobs:
   build:
@@ -71,7 +71,6 @@ jobs:
 
     env:
       GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx8g"
-      # Opus (audiopus_sys) ships cmake_minimum_required < 3.5; runner CMake 4.x dropped that compat. Env propagates to all nested cmake configures.
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
     steps:
@@ -99,6 +98,15 @@ jobs:
           echo "Target branch: $TARGET_BRANCH"
           echo "Target commit:"
           git log -1 --oneline
+
+      - name: Apply Game Hub Wide Patch
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/game-hub-wide.patch"
+          git -C source apply --check "$PATCH_FILE"
+          git -C source apply "$PATCH_FILE"
 
       - name: Setup Java
         uses: actions/setup-java@v4
