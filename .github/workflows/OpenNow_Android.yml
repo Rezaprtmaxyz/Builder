@@ -61,7 +61,7 @@ on:
         default: |
           ## Changelog
           - Built with GitHub Actions
-          - Applied spaceui-ps5-style and game-hub-wide patches
+          - Applied patches automatically from patches/ folder
 
 jobs:
   build:
@@ -99,25 +99,27 @@ jobs:
           echo "Target commit:"
           git log -1 --oneline
 
-      - name: Apply UI Patches
+      - name: Apply All Patches in Folder
         shell: bash
         run: |
           set -euo pipefail
 
-          PATCHES=(
-            "spaceui-ps5-style.patch"
-            "game-hub-wide.patch"
-          )
+          shopt -s nullglob
+          PATCH_FILES=("$GITHUB_WORKSPACE"/patches/*.patch)
+          shopt -u nullglob
 
-          for name in "${PATCHES[@]}"; do
-            PATCH_FILE="$GITHUB_WORKSPACE/patches/$name"
-            if [ ! -f "$PATCH_FILE" ]; then
-              echo "::error::Patch tidak ditemukan: $PATCH_FILE"
-              exit 1
-            fi
-            echo "Applying $name..."
-            git -C source apply --check "$PATCH_FILE"
-            git -C source apply "$PATCH_FILE"
+          if [ ${#PATCH_FILES[@]} -eq 0 ]; then
+            echo "Tidak ada file .patch di folder patches/, lanjut tanpa patch."
+            exit 0
+          fi
+
+          IFS=$'\n' SORTED_PATCHES=($(sort <<<"${PATCH_FILES[*]}"))
+          unset IFS
+
+          for patch in "${SORTED_PATCHES[@]}"; do
+            echo "Applying $(basename "$patch")..."
+            git -C source apply --check "$patch"
+            git -C source apply "$patch"
           done
 
       - name: Setup Java
