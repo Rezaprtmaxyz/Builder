@@ -1,0 +1,38 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index 21ab141..9728193 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -334,9 +334,12 @@ internal fun SpaceUiScreen(
+                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()
+                     .expandSpaceCatalogOnSwipe(inputEnabled && games.isNotEmpty()) { discoverCatalog = true }) {
+                     // Small tiles with one enlarged focused tile, like a console home screen.
+-                    val railBase = if (portraitRail) (maxHeight * .20f).coerceIn(68.dp, 116.dp)
+-                        else if (compact) (maxHeight * .22f).coerceIn(56.dp, 70.dp) else 120.dp
+-                    val railFocused = railBase * 1.6f
++                    // GameHub-style wide tiles: focused ~31% and others ~27% of the rail width, all 16:9.
++                    // The height cap keeps the hero title and Play button on screen.
++                    val wideFocused = minOf(maxWidth * .31f * 9f / 16f, maxHeight * .44f)
++                    val wideBase = wideFocused * .88f
++                    val railBase = if (portraitRail) (maxHeight * .20f).coerceIn(68.dp, 116.dp) else wideBase
++                    val railFocused = if (portraitRail) railBase * 1.6f else wideFocused
+                     val showHero = maxHeight >= 260.dp
+                     val showRailTitle = !compact && maxHeight >= 420.dp
+                     Column(Modifier.fillMaxSize().testTag("space-discover-scroll")
+@@ -360,7 +363,7 @@ internal fun SpaceUiScreen(
+                                             else androidx.compose.animation.core.tween<Dp>(180),
+                                         label = "space-rail-tile-size")
+                                     val tileAspect by androidx.compose.animation.core.animateFloatAsState(
+-                                        targetValue = if (isSelected) 1.6f else 1.25f,
++                                        targetValue = if (!portraitRail) 16f / 9f else if (isSelected) 1.6f else 1.25f,
+                                         animationSpec = if (reduceMotion) androidx.compose.animation.core.snap<Float>()
+                                             else androidx.compose.animation.core.tween<Float>(180),
+                                         label = "space-rail-tile-aspect")
+@@ -595,7 +598,7 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+             .spaceFocusFrame(focused || interaction.hovered, cornerRadius, hovered = interaction.hovered)
+             .border(if (selected) 3.dp else 1.dp, if (selected) (if (launchHint != null) SpaceWhite.copy(alpha = .92f) else SpaceIce.copy(alpha = .8f)) else SpaceWhite.copy(alpha = .16f), shape)) {
+             Box(Modifier.fillMaxSize().clip(shape).background(SpaceInk)) {
+-                UrlImage(catalogCardImageUrl(game, tvProfile = !verticalArtwork, requestWidth = if (verticalArtwork || selected) 512 else 272), Modifier.fillMaxSize())
++                UrlImage(catalogCardImageUrl(game, tvProfile = !verticalArtwork, requestWidth = if (verticalArtwork || selected) 512 else if (artworkSize >= 100.dp) 448 else 272), Modifier.fillMaxSize())
+                 if (showTitle) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, SpaceInk.copy(alpha = .92f)))))
+                 Box(Modifier.fillMaxSize().spaceTileHighlight(interaction.emphasis))
+                 if (showTitle) Text(game.title, color = SpaceWhite, fontSize = if (verticalArtwork) 14.sp else if (compact) 10.sp else 12.sp,
