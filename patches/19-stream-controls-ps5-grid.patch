@@ -1,0 +1,780 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt
+index 0c0dd3d..6200dfb 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt
+@@ -63,6 +63,28 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
+ import androidx.compose.material.icons.rounded.KeyboardArrowUp
+ import androidx.compose.material.icons.rounded.Fullscreen
+ import androidx.compose.material.icons.rounded.FullscreenExit
++import androidx.compose.material.icons.rounded.AspectRatio
++import androidx.compose.material.icons.rounded.BugReport
++import androidx.compose.material.icons.rounded.FiberManualRecord
++import androidx.compose.material.icons.rounded.Keyboard
++import androidx.compose.material.icons.rounded.Menu
++import androidx.compose.material.icons.rounded.Mic
++import androidx.compose.material.icons.rounded.Mouse
++import androidx.compose.material.icons.rounded.PhotoCamera
++import androidx.compose.material.icons.rounded.PowerSettingsNew
++import androidx.compose.material.icons.rounded.SignalCellularAlt
++import androidx.compose.material.icons.rounded.SportsEsports
++import androidx.compose.material.icons.rounded.Stop
++import androidx.compose.material.icons.rounded.Timer
++import androidx.compose.material.icons.rounded.TouchApp
++import androidx.compose.material.icons.rounded.Tune
++import androidx.compose.material.icons.rounded.VolumeOff
++import androidx.compose.material.icons.rounded.VolumeUp
++import androidx.compose.foundation.lazy.grid.GridCells
++import androidx.compose.foundation.lazy.grid.GridItemSpan
++import androidx.compose.foundation.lazy.grid.LazyGridScope
++import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
++import androidx.compose.ui.graphics.vector.ImageVector
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.minimumInteractiveComponentSize
+ import androidx.compose.material3.OutlinedButton
+@@ -838,9 +860,9 @@ internal fun StreamControlsPanel(
+             .then(if (expandedPanel) Modifier.fillMaxSize() else Modifier.padding(if (compactHeight) 6.dp else 14.dp).fillMaxWidth(0.96f).fillMaxHeight(if (compactHeight) 0.96f else 0.88f))
+             .streamTouchPassthrough(PASSTHROUGH_ID_PANEL),
+         shape = RoundedCornerShape(if (expandedPanel) 0.dp else OpenNowRadius.lg + 2.dp),
+-        color = if (expandedPanel) MaterialTheme.colorScheme.background else OpenNowPalette.PanelOverVideo,
++        color = if (expandedPanel) MaterialTheme.colorScheme.background else StreamPanelGlass,
+         contentColor = if (expandedPanel) MaterialTheme.colorScheme.onBackground else TextPrimary,
+-        border = if (expandedPanel) null else BorderStroke(1.dp, OpenNowPalette.PanelHairline),
++        border = if (expandedPanel) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+         tonalElevation = if (expandedPanel) 0.dp else 6.dp,
+     ) {
+         // The expanded panel is a full app screen. Keep controller focus available in both styles.
+@@ -848,7 +870,11 @@ internal fun StreamControlsPanel(
+             LocalControlRowStyle provides if (expandedPanel) {
+                 ControlRowStyle.settings().copy(focusable = true, showFocusRing = true)
+             } else {
+-                ControlRowStyle.stream().let { style ->
++                ControlRowStyle.stream().copy(
++                    shape = RoundedCornerShape(14.dp),
++                    containerRest = StreamCardColor,
++                    containerFocused = StreamCardFocusedColor,
++                ).let { style ->
+                     if (compactHeight) style.copy(verticalPadding = 6.dp, horizontalPadding = 12.dp) else style
+                 }
+             },
+@@ -916,107 +942,69 @@ internal fun StreamControlsPanel(
+                 },
+                 notice = { if (builtInGameTouchSupported) BuiltInGameTouchNotice(usingBuiltInTouch = nativeTouchActive) },
+             )
+-        } else {
+-        LazyColumn(
+-            modifier = Modifier
++        } else if (currentPage == StreamControlsPage.Main) {
++        val gridGap = if (compactHeight) 8.dp else 12.dp
++        val gridPad = if (compactHeight) 8.dp else 12.dp
++        val recordingBusy = recordingPhase == StreamRecorderPhase.Starting || recordingPhase == StreamRecorderPhase.Finalizing
++        val recordingActive = recordingPhase == StreamRecorderPhase.Recording
++        val recordingLabel = when (recordingPhase) {
++            StreamRecorderPhase.Starting -> R.string.stream_record_starting
++            StreamRecorderPhase.Finalizing -> R.string.stream_record_saving
++            StreamRecorderPhase.Recording -> R.string.stream_record_stop
++            else -> R.string.stream_record_start
++        }
++        Column(
++            Modifier
+                 .fillMaxSize()
+                 .onPreviewKeyEvent { handleVerticalDpadFocusMove(it, focusManager) },
+-            contentPadding = PaddingValues(if (compactHeight) 8.dp else 12.dp),
+-            verticalArrangement = Arrangement.spacedBy(if (compactHeight) 8.dp else 12.dp),
+         ) {
+-            when (currentPage) {
+-                StreamControlsPage.StatusBar -> statusBarPageItems(
+-                    settings = settings,
+-                    statsVisible = statsVisible,
+-                    statusBarDragging = statusBarDragging,
+-                    touchControlsVisible = touchControlsVisible,
+-                    onStatsToggle = onStatsToggle,
+-                    onStatusBarDraggingToggle = onStatusBarDraggingToggle,
+-                    onStatsStyleCycle = onStatsStyleCycle,
+-                    onStatsPositionCycle = onStatsPositionCycle,
+-                    onStatusBarItemChange = onStatusBarItemChange,
+-                    onStatsBackgroundEnabledChange = onStatsBackgroundEnabledChange,
+-                    onStatsBackgroundOpacityChange = onStatsBackgroundOpacityChange,
+-                    onButtonTone = onButtonTone,
+-                )
+-                StreamControlsPage.TouchControls -> Unit // Rendered as its own scrollable screen above.
+-                StreamControlsPage.MouseMode -> mouseModePageItems(
+-                    settings = settings,
+-                    controllerMouseEmulationEnabled = controllerMouseEmulationEnabled,
+-                    onControllerMouseEmulationToggle = onControllerMouseEmulationToggle,
+-                    onMouseSensitivityChange = onMouseSensitivityChange,
+-                    onMouseScrollSensitivityChange = onMouseScrollSensitivityChange,
+-                    onButtonTone = onButtonTone,
+-                )
+-                StreamControlsPage.ReportProblem -> {
+-                    item {
+-                        StreamBugReporter(
+-                            submission = bugReportSubmission,
+-                            versionCheck = bugReportVersionCheck,
+-                            update = update,
+-                            experimentalNvstEnabled = settings.stream.experimentalNvst,
+-                            onSubmit = onBugReportSubmit,
+-                            onReset = onBugReportReset,
+-                            onVersionCheck = onBugReportVersionCheck,
+-                            onOpenUpdate = onOpenUpdate,
+-                            onButtonTone = onButtonTone,
+-                            preflightProvider = bugReportPreflightProvider,
+-                            initiallyExpanded = true,
+-                            onExpandedClose = { page = StreamControlsPage.Main },
+-                        )
+-                    }
+-                }
+-                StreamControlsPage.Main -> {
+-            item {
+-                Column(verticalArrangement = Arrangement.spacedBy(OpenNowSpacing.sm)) {
+-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(OpenNowSpacing.sm)) {
+-                        val recordingBusy = recordingPhase == StreamRecorderPhase.Starting || recordingPhase == StreamRecorderPhase.Finalizing
+-                        val recordingLabel = when (recordingPhase) {
+-                            StreamRecorderPhase.Starting -> R.string.stream_record_starting
+-                            StreamRecorderPhase.Finalizing -> R.string.stream_record_saving
+-                            StreamRecorderPhase.Recording -> R.string.stream_record_stop
+-                            else -> R.string.stream_record_start
+-                        }
+-                        OutlinedButton(
+-                            onClick = { onButtonTone(); onRecordingToggle() },
+-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+-                            enabled = !recordingBusy,
+-                            modifier = Modifier.weight(1f),
+-                        ) { Text(stringResource(recordingLabel), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+-                        OutlinedButton(
+-                            onClick = { onButtonTone(); onScreenshot() },
+-                            enabled = screenshotEnabled,
+-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+-                            modifier = Modifier.weight(1f),
+-                        ) {
+-                            Text(
+-                                stringResource(if (screenshotBusy) R.string.stream_screenshot_saving else R.string.stream_screenshot),
+-                                maxLines = 1,
+-                                overflow = TextOverflow.Ellipsis,
+-                            )
+-                        }
+-                    }
+-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(OpenNowSpacing.sm)) {
+-                        OutlinedButton(
+-                            onClick = { onButtonTone(); onKeyboardOpen() },
+-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+-                            modifier = Modifier.weight(1f),
+-                        ) { Text(stringResource(R.string.stream_panel_keyboard), maxLines = 1) }
+-                        OutlinedButton(
+-                            onClick = { onButtonTone(); onExit() },
+-                            modifier = Modifier.weight(1f),
+-                            border = BorderStroke(1.dp, OpenNowPalette.AccentSwitchRed),
+-                            colors = ButtonDefaults.outlinedButtonColors(
+-                                containerColor = OpenNowPalette.AccentSwitchRed.copy(alpha = 0.10f),
+-                                contentColor = OpenNowPalette.AccentSwitchRed,
+-                            ),
+-                        ) { Text(stringResource(R.string.stream_panel_exit), maxLines = 1) }
+-                    }
+-                }
++            // Fixed quick actions: they stay visible while the settings grid below scrolls.
++            Row(
++                Modifier.fillMaxWidth().padding(start = gridPad, end = gridPad, top = gridPad),
++                horizontalArrangement = Arrangement.spacedBy(gridGap),
++            ) {
++                StreamActionTile(
++                    label = stringResource(recordingLabel),
++                    icon = if (recordingActive) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
++                    compact = compactHeight,
++                    modifier = Modifier.weight(1f),
++                    enabled = !recordingBusy,
++                    accent = if (recordingActive) StreamAccentRed else null,
++                    container = if (recordingActive) StreamExitContainer else StreamCardColor,
++                ) { onButtonTone(); onRecordingToggle() }
++                StreamActionTile(
++                    label = stringResource(if (screenshotBusy) R.string.stream_screenshot_saving else R.string.stream_screenshot),
++                    icon = Icons.Rounded.PhotoCamera,
++                    compact = compactHeight,
++                    modifier = Modifier.weight(1f),
++                    enabled = screenshotEnabled,
++                ) { onButtonTone(); onScreenshot() }
++                StreamActionTile(
++                    label = stringResource(R.string.stream_panel_keyboard),
++                    icon = Icons.Rounded.Keyboard,
++                    compact = compactHeight,
++                    modifier = Modifier.weight(1f),
++                ) { onButtonTone(); onKeyboardOpen() }
++                StreamActionTile(
++                    label = stringResource(R.string.stream_panel_exit),
++                    icon = Icons.Rounded.PowerSettingsNew,
++                    compact = compactHeight,
++                    modifier = Modifier.weight(1f),
++                    accent = StreamAccentRed,
++                    container = StreamExitContainer,
++                ) { onButtonTone(); onExit() }
+             }
+-            if (!tvProfile) item {
+-                ControlNavigationRow(
++            LazyVerticalGrid(
++                columns = GridCells.Fixed(2),
++                modifier = Modifier.fillMaxSize(),
++                contentPadding = PaddingValues(gridPad),
++                horizontalArrangement = Arrangement.spacedBy(gridGap),
++                verticalArrangement = Arrangement.spacedBy(gridGap),
++            ) {
++                if (!tvProfile) cardItem {
++                    ControlNavigationRow(
+                         label = stringResource(R.string.controls_title),
++                        leadingIcon = Icons.Rounded.SportsEsports,
+                         onClick = {
+                             onButtonTone()
+                             page = StreamControlsPage.TouchControls
+@@ -1029,31 +1017,23 @@ internal fun StreamControlsPanel(
+                             else -> stringResource(R.string.common_hidden)
+                         },
+                     )
+-            }
+-            if (compactHeight) item {
+-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+-                    Box(Modifier.weight(1f)) {
+-                        StreamAudioRow(audioMuted) { onButtonTone(); onAudioToggle() }
+-                    }
+-                    Box(Modifier.weight(1f)) {
+-                        StreamStatusBarRow(settings, statsVisible) { onButtonTone(); page = StreamControlsPage.StatusBar }
+-                    }
+                 }
+-            }
+-            if (showSessionTimer) {
+-                item {
++                cardItem { StreamAudioRow(audioMuted) { onButtonTone(); onAudioToggle() } }
++                cardItem { StreamStatusBarRow(settings, statsVisible) { onButtonTone(); page = StreamControlsPage.StatusBar } }
++                if (showSessionTimer) cardItem {
+                     StreamSessionTimerMenuRow(
+                         limit = sessionTimerLimit,
+                         startedAtMs = sessionStartedAtMs,
+                         nowMs = sessionNowMs,
++                        leadingIcon = Icons.Rounded.Timer,
+                     )
+                 }
+-            }
+-            if (!compactHeight || advancedControlsVisible) item {
+-                ControlSection(stringResource(R.string.stream_panel_section_display)) {
+-                    if (advancedControlsVisible) {
++                if (advancedControlsVisible) {
++                    fullItem { StreamGridCaption(stringResource(R.string.stream_panel_section_display)) }
++                    cardItem {
+                         ControlSwitchRow(
+                             label = stringResource(R.string.stream_panel_stretch_to_fit),
++                            leadingIcon = Icons.Rounded.AspectRatio,
+                             checked = settings.stretchStreamToFit,
+                             onCheckedChange = {
+                                 onButtonTone()
+@@ -1062,13 +1042,10 @@ internal fun StreamControlsPanel(
+                             value = onOffLabel(settings.stretchStreamToFit),
+                         )
+                     }
+-                    if (!compactHeight) {
+-                        StreamAudioRow(audioMuted) { onButtonTone(); onAudioToggle() }
+-                        StreamStatusBarRow(settings, statsVisible) { onButtonTone(); page = StreamControlsPage.StatusBar }
+-                    }
+-                    if (advancedControlsVisible) {
++                    cardItem {
+                         ControlSwitchRow(
+                             label = stringResource(R.string.stream_panel_sharpening),
++                            leadingIcon = Icons.Rounded.Tune,
+                             checked = settings.stream.streamSharpeningEnabled,
+                             onCheckedChange = {
+                                 onButtonTone()
+@@ -1076,16 +1053,18 @@ internal fun StreamControlsPanel(
+                             },
+                             value = onOffLabel(settings.stream.streamSharpeningEnabled),
+                         )
+-                        if (settings.stream.streamSharpeningEnabled) {
+-                            ControlSliderRow(
+-                                label = stringResource(R.string.stream_panel_sharpening_amount),
+-                                value = settings.stream.streamSharpeningAmount,
+-                                min = 0f,
+-                                max = 1f,
+-                                step = SHARPENING_SLIDER_STEP,
+-                                onChange = onSharpeningAmountChange,
+-                            )
+-                        }
++                    }
++                    if (settings.stream.streamSharpeningEnabled) fullItem {
++                        ControlSliderRow(
++                            label = stringResource(R.string.stream_panel_sharpening_amount),
++                            value = settings.stream.streamSharpeningAmount,
++                            min = 0f,
++                            max = 1f,
++                            step = SHARPENING_SLIDER_STEP,
++                            onChange = onSharpeningAmountChange,
++                        )
++                    }
++                    fullItem {
+                         ControlSliderRow(
+                             label = stringResource(R.string.settings_bitrate),
+                             value = settings.stream.maxBitrateMbps.toFloat(),
+@@ -1096,18 +1075,18 @@ internal fun StreamControlsPanel(
+                             descriptionProvider = { mbps -> streamBitrateUsageEstimate(mbps) },
+                             onChange = { value -> onMaxBitrateChange(value.roundToInt()) },
+                         )
+-                        // A requested ceiling can be queued for a later offer. Only measured
+-                        // receive traffic can truthfully be shown as live in the current session.
+-                        receivedBitrateKbps?.takeIf { it >= 0 }?.let { bitrate ->
+-                            ControlBitrateLiveHint(liveBitrateMbps = bitrate / 1000)
+-                        }
++                    }
++                    // A requested ceiling can be queued for a later offer. Only measured
++                    // receive traffic can truthfully be shown as live in the current session.
++                    receivedBitrateKbps?.takeIf { it >= 0 }?.let { bitrate ->
++                        fullItem { ControlBitrateLiveHint(liveBitrateMbps = bitrate / 1000) }
+                     }
+                 }
+-            }
+-            item {
+-                ControlSection(stringResource(R.string.keyboard_overlay_category_mouse)) {
++                fullItem { StreamGridCaption(stringResource(R.string.keyboard_overlay_category_mouse)) }
++                cardItem {
+                     ControlNavigationRow(
+                         label = stringResource(R.string.stream_panel_mouse_mode),
++                        leadingIcon = Icons.Rounded.Mouse,
+                         onClick = {
+                             onButtonTone()
+                             page = StreamControlsPage.MouseMode
+@@ -1118,10 +1097,12 @@ internal fun StreamControlsPanel(
+                             onOffLabel(false)
+                         },
+                     )
+-
+-                    if (tvProfile) {
++                }
++                if (tvProfile) {
++                    cardItem {
+                         ControlSwitchRow(
+                             label = stringResource(R.string.stream_panel_controller_mouse),
++                            leadingIcon = Icons.Rounded.SportsEsports,
+                             checked = controllerMouseAssistEnabled,
+                             onCheckedChange = {
+                                 onButtonTone()
+@@ -1134,9 +1115,12 @@ internal fun StreamControlsPanel(
+                             },
+                             description = stringResource(R.string.stream_panel_controller_mouse_description),
+                         )
+-                    } else {
++                    }
++                } else {
++                    cardItem {
+                         ControlSwitchRow(
+                             label = stringResource(R.string.stream_panel_finger_mouse),
++                            leadingIcon = Icons.Rounded.TouchApp,
+                             checked = settings.androidTouch.mousePad,
+                             onCheckedChange = {
+                                 onButtonTone()
+@@ -1144,8 +1128,10 @@ internal fun StreamControlsPanel(
+                             },
+                             value = onOffLabel(settings.androidTouch.mousePad),
+                         )
+-                        if (settings.androidTouch.mousePad) {
+-                            TouchMouseSensitivitySlider(settings.stream, onTouchMouseSensitivityChange)
++                    }
++                    if (settings.androidTouch.mousePad) {
++                        fullItem { TouchMouseSensitivitySlider(settings.stream, onTouchMouseSensitivityChange) }
++                        cardItem {
+                             ControlSwitchRow(
+                                 label = stringResource(R.string.stream_mouse_with_touch_controller),
+                                 checked = settings.androidTouch.mouseWithTouchController,
+@@ -1155,8 +1141,9 @@ internal fun StreamControlsPanel(
+                                 },
+                                 value = onOffLabel(settings.androidTouch.mouseWithTouchController),
+                                 description = stringResource(R.string.stream_mouse_with_touch_controller_description),
+-                                indentLevel = 1,
+                             )
++                        }
++                        cardItem {
+                             ControlSwitchRow(
+                                 label = stringResource(R.string.stream_panel_direct_click),
+                                 checked = settings.androidTouch.mouseDirectClick,
+@@ -1165,17 +1152,15 @@ internal fun StreamControlsPanel(
+                                     onMouseDirectClickToggle()
+                                 },
+                                 value = onOffLabel(settings.androidTouch.mouseDirectClick),
+-                                // Reads as a child of Finger mouse; replaces a hand-written Box.
+-                                indentLevel = 1,
+                             )
+-
+-                            val scrollHint = when {
+-                                settings.stream.mouseScrollSensitivity <= 20 -> "Fast"
+-                                settings.stream.mouseScrollSensitivity <= 40 -> "Normal"
+-                                settings.stream.mouseScrollSensitivity <= 60 -> "Precise"
+-                                else -> "Slow"
+-                            }
+-
++                        }
++                        val scrollHint = when {
++                            settings.stream.mouseScrollSensitivity <= 20 -> "Fast"
++                            settings.stream.mouseScrollSensitivity <= 40 -> "Normal"
++                            settings.stream.mouseScrollSensitivity <= 60 -> "Precise"
++                            else -> "Slow"
++                        }
++                        cardItem {
+                             ControlActionRow(
+                                 label = "Scroll sensitivity",
+                                 actionLabel = scrollHint,
+@@ -1189,26 +1174,27 @@ internal fun StreamControlsPanel(
+                                     }
+                                     onMouseScrollSensitivityChange(next)
+                                 },
+-                                indentLevel = 1
+                             )
+                         }
+                     }
+                 }
+-            }
+-            if (advancedControlsVisible || microphoneRequested) item {
+-                ControlSection(stringResource(R.string.stream_panel_section_input)) {
+-                    if (advancedControlsVisible) ControlSliderRow(
+-                        label = stringResource(R.string.settings_physical_stick_dead_zone),
+-                        value = settings.physicalInput.stickDeadZone * 100f,
+-                        min = 0f,
+-                        max = 40f,
+-                        step = 1f,
+-                        unit = "%",
+-                        onChange = { percent -> onPhysicalStickDeadZoneChange(percent / 100f) },
+-                    )
+-                    if (microphoneRequested) {
++                if (advancedControlsVisible || microphoneRequested) {
++                    fullItem { StreamGridCaption(stringResource(R.string.stream_panel_section_input)) }
++                    if (advancedControlsVisible) fullItem {
++                        ControlSliderRow(
++                            label = stringResource(R.string.settings_physical_stick_dead_zone),
++                            value = settings.physicalInput.stickDeadZone * 100f,
++                            min = 0f,
++                            max = 40f,
++                            step = 1f,
++                            unit = "%",
++                            onChange = { percent -> onPhysicalStickDeadZoneChange(percent / 100f) },
++                        )
++                    }
++                    if (microphoneRequested) cardItem {
+                         ControlSwitchRow(
+                             label = stringResource(R.string.stream_panel_microphone),
++                            leadingIcon = Icons.Rounded.Mic,
+                             checked = microphoneEnabled && microphonePermissionGranted,
+                             onCheckedChange = {
+                                 onButtonTone()
+@@ -1222,48 +1208,54 @@ internal fun StreamControlsPanel(
+                         )
+                     }
+                     if (advancedControlsVisible) {
+-                        ControlActionRow(
+-                            label = stringResource(R.string.stream_panel_steam_menu),
+-                            actionLabel = stringResource(R.string.action_open),
+-                            onClick = {
+-                                onButtonTone()
+-                                onSteamMenuOpen()
+-                            },
+-                            value = stringResource(R.string.stream_panel_steam_menu_summary),
+-                        )
+-                        Row(
+-                            horizontalArrangement = Arrangement.spacedBy(OpenNowSpacing.sm),
+-                            modifier = Modifier.fillMaxWidth(),
+-                        ) {
+-                            StreamPanelKeyButton(stringResource(R.string.stream_panel_key_esc), Modifier.weight(1f)) {
+-                                onButtonTone()
+-                                onEsc()
+-                            }
+-                            StreamPanelKeyButton(stringResource(R.string.stream_panel_key_enter), Modifier.weight(1f)) {
+-                                onButtonTone()
+-                                onEnter()
+-                            }
+-                            StreamPanelKeyButton(stringResource(R.string.stream_panel_key_backspace), Modifier.weight(1f)) {
+-                                onButtonTone()
+-                                onBackspace()
++                        cardItem {
++                            ControlActionRow(
++                                label = stringResource(R.string.stream_panel_steam_menu),
++                                leadingIcon = Icons.Rounded.Menu,
++                                actionLabel = stringResource(R.string.action_open),
++                                onClick = {
++                                    onButtonTone()
++                                    onSteamMenuOpen()
++                                },
++                                value = stringResource(R.string.stream_panel_steam_menu_summary),
++                            )
++                        }
++                        fullItem {
++                            Row(
++                                horizontalArrangement = Arrangement.spacedBy(OpenNowSpacing.sm),
++                                modifier = Modifier.fillMaxWidth(),
++                            ) {
++                                StreamPanelKeyButton(stringResource(R.string.stream_panel_key_esc), Modifier.weight(1f)) {
++                                    onButtonTone()
++                                    onEsc()
++                                }
++                                StreamPanelKeyButton(stringResource(R.string.stream_panel_key_enter), Modifier.weight(1f)) {
++                                    onButtonTone()
++                                    onEnter()
++                                }
++                                StreamPanelKeyButton(stringResource(R.string.stream_panel_key_backspace), Modifier.weight(1f)) {
++                                    onButtonTone()
++                                    onBackspace()
++                                }
+                             }
+                         }
+                     }
+                 }
+-            }
+-            item {
+-                ControlActionRow(
+-                    label = if (advancedControlsVisible) stringResource(R.string.stream_panel_less_controls)
+-                        else stringResource(R.string.stream_panel_more_controls),
+-                    actionLabel = if (advancedControlsVisible) stringResource(R.string.action_close)
+-                        else stringResource(R.string.action_open),
+-                    onClick = { advancedControlsVisible = !advancedControlsVisible },
+-                )
+-            }
+-            item {
+-                ControlSection(stringResource(R.string.stream_panel_section_support)) {
++                fullItem {
++                    ControlActionRow(
++                        label = if (advancedControlsVisible) stringResource(R.string.stream_panel_less_controls)
++                            else stringResource(R.string.stream_panel_more_controls),
++                        leadingIcon = Icons.Rounded.Tune,
++                        actionLabel = if (advancedControlsVisible) stringResource(R.string.action_close)
++                            else stringResource(R.string.action_open),
++                        onClick = { advancedControlsVisible = !advancedControlsVisible },
++                    )
++                }
++                fullItem { StreamGridCaption(stringResource(R.string.stream_panel_section_support)) }
++                cardItem {
+                     ControlNavigationRow(
+                         label = stringResource(R.string.bug_report_feedback_open),
++                        leadingIcon = Icons.Rounded.BugReport,
+                         onClick = {
+                             onButtonTone()
+                             page = StreamControlsPage.ReportProblem
+@@ -1272,7 +1264,58 @@ internal fun StreamControlsPanel(
+                     )
+                 }
+             }
+-                } // StreamControlsPage.Main
++        }
++        } else {
++        LazyColumn(
++            modifier = Modifier
++                .fillMaxSize()
++                .onPreviewKeyEvent { handleVerticalDpadFocusMove(it, focusManager) },
++            contentPadding = PaddingValues(if (compactHeight) 8.dp else 12.dp),
++            verticalArrangement = Arrangement.spacedBy(if (compactHeight) 8.dp else 12.dp),
++        ) {
++            when (currentPage) {
++                StreamControlsPage.StatusBar -> statusBarPageItems(
++                    settings = settings,
++                    statsVisible = statsVisible,
++                    statusBarDragging = statusBarDragging,
++                    touchControlsVisible = touchControlsVisible,
++                    onStatsToggle = onStatsToggle,
++                    onStatusBarDraggingToggle = onStatusBarDraggingToggle,
++                    onStatsStyleCycle = onStatsStyleCycle,
++                    onStatsPositionCycle = onStatsPositionCycle,
++                    onStatusBarItemChange = onStatusBarItemChange,
++                    onStatsBackgroundEnabledChange = onStatsBackgroundEnabledChange,
++                    onStatsBackgroundOpacityChange = onStatsBackgroundOpacityChange,
++                    onButtonTone = onButtonTone,
++                )
++                StreamControlsPage.TouchControls -> Unit // Rendered as its own scrollable screen above.
++                StreamControlsPage.MouseMode -> mouseModePageItems(
++                    settings = settings,
++                    controllerMouseEmulationEnabled = controllerMouseEmulationEnabled,
++                    onControllerMouseEmulationToggle = onControllerMouseEmulationToggle,
++                    onMouseSensitivityChange = onMouseSensitivityChange,
++                    onMouseScrollSensitivityChange = onMouseScrollSensitivityChange,
++                    onButtonTone = onButtonTone,
++                )
++                StreamControlsPage.ReportProblem -> {
++                    item {
++                        StreamBugReporter(
++                            submission = bugReportSubmission,
++                            versionCheck = bugReportVersionCheck,
++                            update = update,
++                            experimentalNvstEnabled = settings.stream.experimentalNvst,
++                            onSubmit = onBugReportSubmit,
++                            onReset = onBugReportReset,
++                            onVersionCheck = onBugReportVersionCheck,
++                            onOpenUpdate = onOpenUpdate,
++                            onButtonTone = onButtonTone,
++                            preflightProvider = bugReportPreflightProvider,
++                            initiallyExpanded = true,
++                            onExpandedClose = { page = StreamControlsPage.Main },
++                        )
++                    }
++                }
++                StreamControlsPage.Main -> Unit // Rendered above as fixed action tiles + a two-column grid.
+             } // when (currentPage)
+         }
+         } // Non-touch page
+@@ -2830,6 +2873,7 @@ private const val SHARPENING_SLIDER_STEP = 0.05f
+ private fun StreamAudioRow(audioMuted: Boolean, onToggle: () -> Unit) {
+     ControlSwitchRow(
+         label = stringResource(R.string.stream_panel_audio),
++        leadingIcon = if (audioMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+         checked = !audioMuted,
+         onCheckedChange = {
+             onToggle()
+@@ -2842,6 +2886,7 @@ private fun StreamAudioRow(audioMuted: Boolean, onToggle: () -> Unit) {
+ private fun StreamStatusBarRow(settings: AppSettings, statsVisible: Boolean, onOpen: () -> Unit) {
+     ControlNavigationRow(
+         label = stringResource(R.string.stream_panel_status_bar),
++        leadingIcon = Icons.Rounded.SignalCellularAlt,
+         onClick = {
+             onOpen()
+         },
+@@ -2856,3 +2901,70 @@ private fun StreamStatusBarRow(settings: AppSettings, statsVisible: Boolean, onO
+         },
+     )
+ }
++
++// ---- Stream Controls: dark OLED / frosted-glass card styling -------------------------------
++
++private val StreamPanelGlass = Color(0xEB0B0D12)
++private val StreamCardColor = Color(0xFF151922)
++private val StreamCardFocusedColor = Color(0xFF1D2330)
++private val StreamExitContainer = Color(0xFF2A1215)
++private val StreamAccentRed = Color(0xFFFF5A5F)
++
++/** One cell of the fixed quick-action row: icon on top, label below. */
++@Composable
++private fun StreamActionTile(
++    label: String,
++    icon: ImageVector,
++    compact: Boolean,
++    modifier: Modifier = Modifier,
++    enabled: Boolean = true,
++    accent: Color? = null,
++    container: Color = StreamCardColor,
++    onClick: () -> Unit,
++) {
++    var focused by remember { mutableStateOf(false) }
++    val shape = RoundedCornerShape(14.dp)
++    val contentColor = (accent ?: TextPrimary).copy(alpha = if (enabled) 1f else 0.4f)
++    val borderColor = when {
++        focused -> Color.White.copy(alpha = 0.9f)
++        accent != null -> accent.copy(alpha = 0.35f)
++        else -> Color.White.copy(alpha = 0.08f)
++    }
++    Column(
++        modifier = modifier
++            .heightIn(min = if (compact) 64.dp else 84.dp)
++            .clip(shape)
++            .background(container)
++            .border(if (focused) 2.dp else 1.dp, borderColor, shape)
++            .onFocusChanged { focused = it.isFocused }
++            .clickable(enabled = enabled, onClick = onClick)
++            .padding(horizontal = 6.dp, vertical = if (compact) 8.dp else 14.dp),
++        horizontalAlignment = Alignment.CenterHorizontally,
++        verticalArrangement = Arrangement.Center,
++    ) {
++        Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(if (compact) 22.dp else 30.dp))
++        Spacer(Modifier.height(if (compact) 3.dp else 6.dp))
++        Text(label, color = contentColor, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
++    }
++}
++
++@Composable
++private fun StreamGridCaption(title: String) {
++    Text(
++        title,
++        color = OpenNowPalette.TextMuted,
++        style = MaterialTheme.typography.labelMedium,
++        fontWeight = FontWeight.Bold,
++        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
++    )
++}
++
++/** A single-column card in the settings grid. */
++private fun LazyGridScope.cardItem(content: @Composable () -> Unit) {
++    item { content() }
++}
++
++/** A card that spans both columns (sliders, section captions, wide actions). */
++private fun LazyGridScope.fullItem(content: @Composable () -> Unit) {
++    item(span = { GridItemSpan(maxLineSpan) }) { content() }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
+index 7569f19..d733096 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
+@@ -1606,6 +1606,7 @@ internal fun StreamSessionTimerMenuRow(
+     startedAtMs: Long,
+     nowMs: Long,
+     modifier: Modifier = Modifier,
++    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+ ) {
+     val display = sessionTimerDisplay(limit, startedAtMs, nowMs)
+     val progressColor = when {
+@@ -1615,12 +1616,16 @@ internal fun StreamSessionTimerMenuRow(
+     Column(
+         modifier
+             .fillMaxWidth()
+-            .clip(RoundedCornerShape(12.dp))
+-            .background(Color.White.copy(alpha = 0.06f))
+-            .padding(horizontal = 12.dp, vertical = 10.dp),
++            .clip(RoundedCornerShape(14.dp))
++            .background(Color(0xFF151922))
++            .padding(horizontal = 16.dp, vertical = 10.dp),
+         verticalArrangement = Arrangement.spacedBy(7.dp),
+     ) {
+         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
++            if (leadingIcon != null) {
++                Icon(leadingIcon, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(24.dp))
++                Spacer(Modifier.width(12.dp))
++            }
+             Column(Modifier.weight(1f)) {
+                 Text(stringResource(R.string.session_timer), fontWeight = FontWeight.SemiBold)
+                 Text(display.label, color = TextMuted, style = MaterialTheme.typography.labelSmall)
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/ui/controls/ControlRows.kt b/android/app/src/main/java/com/opencloudgaming/opennow/ui/controls/ControlRows.kt
+index ee42093..08c8638 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/ui/controls/ControlRows.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/ui/controls/ControlRows.kt
+@@ -47,6 +47,16 @@ import com.opencloudgaming.opennow.handleSliderDpadInput
+ import com.opencloudgaming.opennow.ui.theme.numeric
+ import kotlin.math.roundToInt
+ 
++/** Optional small vector icon at the start of a row; draws nothing when [icon] is null. */
++@Composable
++private fun ControlRowLeadingIcon(icon: ImageVector?, style: ControlRowStyle, enabled: Boolean) {
++    if (icon == null) return
++    Icon(icon, contentDescription = null,
++        tint = style.labelColor.copy(alpha = if (enabled) 1f else DISABLED_ALPHA),
++        modifier = Modifier.size(24.dp))
++    Spacer(Modifier.width(12.dp))
++}
++
+ /**
+  * A labelled toggle.
+  *
+@@ -65,6 +75,7 @@ internal fun ControlSwitchRow(
+     enabled: Boolean = true,
+     indentLevel: Int = 0,
+     style: ControlRowStyle = controlRowStyle(),
++    leadingIcon: ImageVector? = null,
+ ) {
+     var descriptionExpanded by remember(label) { mutableStateOf(false) }
+     val toggle = { if (enabled) onCheckedChange(!checked) }
+@@ -76,6 +87,7 @@ internal fun ControlSwitchRow(
+         indentLevel = indentLevel,
+         style = style,
+     ) {
++        ControlRowLeadingIcon(leadingIcon, style, enabled)
+         ControlRowLabels(
+             label = label,
+             value = value,
+@@ -148,6 +160,7 @@ internal fun ControlActionRow(
+     enabled: Boolean = true,
+     indentLevel: Int = 0,
+     style: ControlRowStyle = controlRowStyle(),
++    leadingIcon: ImageVector? = null,
+ ) {
+     ControlRow(
+         modifier = modifier,
+@@ -156,6 +169,7 @@ internal fun ControlActionRow(
+         indentLevel = indentLevel,
+         style = style,
+     ) {
++        ControlRowLeadingIcon(leadingIcon, style, enabled)
+         ControlRowLabels(label, value, expandedDescription = null, enabled = enabled, style = style)
+         Text(
+             actionLabel,
