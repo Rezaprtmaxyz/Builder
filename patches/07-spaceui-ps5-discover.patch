@@ -1,0 +1,204 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
+index 8209bc0..bf6954f 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
+@@ -202,6 +202,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.withContext
+ import androidx.compose.ui.Alignment
++import androidx.compose.material.icons.outlined.Cloud
+ import androidx.compose.ui.ExperimentalComposeUiApi
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.blur
+@@ -2233,7 +2234,7 @@ internal fun TopBarProfileMenu(
+     Box {
+         Box(
+             modifier = Modifier
+-                .size(40.dp)
++                .then(if (LocalSpaceUiPresentation.current) Modifier.size(width = 64.dp, height = 48.dp) else Modifier.size(40.dp))
+                 .focusRequester(focusRequester)
+                 .then(
+                     nextFocusRequester?.let { next ->
+@@ -2252,7 +2253,14 @@ internal fun TopBarProfileMenu(
+                 },
+             contentAlignment = Alignment.Center,
+         ) {
+-            OpenNowAppIcon(
++            if (LocalSpaceUiPresentation.current) {
++                Column(horizontalAlignment = Alignment.CenterHorizontally) {
++                    Icon(Icons.Outlined.Cloud, contentDescription = null, tint = SpaceIce,
++                        modifier = Modifier.size(30.dp))
++                    Text("OpenNow", color = SpaceWhite, fontSize = 10.sp, fontWeight = FontWeight.Medium,
++                        fontFamily = com.opencloudgaming.opennow.ui.theme.Inter, maxLines = 1)
++                }
++            } else OpenNowAppIcon(
+                 size = 32.dp,
+                 boosteroid = state.boosteroid.active,
+                 animate = shouldAnimateOpenNowAppIcon(
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index 46008f7..ad29a7b 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -73,6 +73,11 @@ import androidx.compose.ui.unit.sp
+ import com.opencloudgaming.opennow.ui.theme.LocalReduceForegroundMotion
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.launch
++import androidx.compose.foundation.interaction.DragInteraction
++import androidx.compose.material.icons.outlined.ChevronLeft
++import androidx.compose.material.icons.outlined.ChevronRight
++import com.opencloudgaming.opennow.ui.theme.Inter
+ 
+ internal val SpaceInk = Color(0xFF080E18)
+ internal val SpaceWhite = Color(0xFFF4F7FC)
+@@ -212,6 +217,20 @@ internal fun SpaceUiScreen(
+     }
+     val fastNavigation = rememberSpaceFastNavigation(listState, game?.id,
+         enabled = inputEnabled && state.page == AppPage.Home && !discoverCatalog && !reduceMotion)
++    // Touch swipes only scroll the rail: adopt the leftmost settled tile so hero, title and backdrop follow it.
++    LaunchedEffect(listState, games, state.page, discoverCatalog) {
++        if (state.page != AppPage.Home || discoverCatalog || games.isEmpty()) return@LaunchedEffect
++        var touched = false
++        launch { listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) touched = true } }
++        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
++            if (!scrolling && touched) {
++                touched = false
++                val info = listState.layoutInfo
++                val tile = info.visibleItemsInfo.firstOrNull { it.offset + it.size / 2 >= info.viewportStartOffset }
++                games.getOrNull(tile?.index ?: return@collect)?.let { storeSelectedId = it.id }
++            }
++        }
++    }
+     val catalogScrolling by remember(state.page, discoverCatalog, gridState, listState, discoveryScroll) {
+         derivedStateOf {
+             when (state.page) {
+@@ -249,7 +268,7 @@ internal fun SpaceUiScreen(
+         val iconNavigation = maxWidth < 600.dp && !portrait
+         val compactQueue = portrait || maxWidth < 700.dp
+         val inset = if (compact) 22.dp else if (portrait) 20.dp else 36.dp
+-        SpaceSceneBackdrop(backdropUrl.takeUnless { portrait || state.page == AppPage.Settings })
++        SpaceSceneBackdrop(backdropUrl.takeUnless { portrait || state.page == AppPage.Settings }, sharp = true)
+         Column(Modifier.fillMaxSize().padding(safeAreaPadding).testTag("space-scene-content")
+             .padding(horizontal = inset, vertical = if (compact) 10.dp else 20.dp)) {
+             Row(Modifier.fillMaxWidth().focusGroup().testTag("space-top-rail"), verticalAlignment = Alignment.CenterVertically,
+@@ -342,6 +361,7 @@ internal fun SpaceUiScreen(
+                     val railFocused = if (portraitRail) railBase * 1.6f else wideFocused
+                     val showHero = maxHeight >= 260.dp
+                     val showRailTitle = !compact && maxHeight >= 420.dp
++                    val showSwitch = games.size > 1 && !portrait
+                     Column(Modifier.fillMaxSize().testTag("space-discover-scroll")
+                         .spaceArrival("discover-rail").verticalScroll(discoveryScroll).padding(bottom = 16.dp)) {
+                         if (state.activeSession != null) SpaceControl(stringResource(R.string.action_resume), onClick = onResumeSession)
+@@ -354,7 +374,8 @@ internal fun SpaceUiScreen(
+                                         true
+                                     } else false
+                                 },
+-                                contentPadding = PaddingValues(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
++                                contentPadding = PaddingValues(start = if (showSwitch) 52.dp else 0.dp, end = if (showSwitch) 52.dp else 0.dp, top = 8.dp, bottom = 8.dp),
++                                horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                                 items(games, key = { it.id }, contentType = { "space-game-tile" }) { item ->
+                                     val isSelected = game?.id == item.id
+                                     val tileSize by androidx.compose.animation.core.animateDpAsState(
+@@ -419,6 +440,23 @@ internal fun SpaceUiScreen(
+                     }
+                     if (keyboardNavigation && game != null) SpaceControllerHints(
+                         Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp))
++                    if (showSwitch && game != null) {
++                        val switchScope = rememberCoroutineScope()
++                        val switchGame: (Int) -> Unit = { delta ->
++                            val next = (selectedIndex + delta).coerceIn(0, games.lastIndex)
++                            if (next != selectedIndex) {
++                                storeSelectedId = games[next].id
++                                switchScope.launch { listState.animateScrollToItem(next) }
++                            }
++                        }
++                        val arrowTop = 8.dp + railFocused / 2 - 22.dp
++                        SpaceIconButton(Icons.Outlined.ChevronLeft, "Previous game",
++                            Modifier.align(Alignment.TopStart).offset(y = arrowTop).testTag("space-prev-game"),
++                            size = 44.dp) { switchGame(-1) }
++                        SpaceIconButton(Icons.Outlined.ChevronRight, "Next game",
++                            Modifier.align(Alignment.TopEnd).offset(y = arrowTop).testTag("space-next-game"),
++                            size = 44.dp) { switchGame(1) }
++                    }
+                 }
+             }
+         }
+@@ -434,7 +472,6 @@ private fun SpaceNavigationTabs(page: AppPage, pages: List<AppPage>, portrait: B
+     Row(modifier.then(if (portrait) Modifier else Modifier.horizontalScroll(rememberScrollState())),
+         verticalAlignment = Alignment.CenterVertically,
+         horizontalArrangement = Arrangement.spacedBy(if (portrait || iconsOnly) 4.dp else if (plainText) 6.dp else 14.dp)) {
+-        if (plainText) SpaceShoulderBadge("LB")
+         pages.forEach { destination ->
+             val label = stringResource(when (destination) {
+                 AppPage.Home -> R.string.space_ui_discover
+@@ -461,13 +498,12 @@ private fun SpaceNavigationTabs(page: AppPage, pages: List<AppPage>, portrait: B
+                     }
+                 } else if (plainText) {
+                     {
+-                        Text(label, color = if (selectedTab) SpaceWhite else SpaceMuted,
++                        Text(label, color = if (selectedTab) SpaceWhite else SpaceMuted, fontFamily = Inter,
+                             fontSize = if (selectedTab) 20.sp else 17.sp,
+                             fontWeight = if (selectedTab) FontWeight.Bold else FontWeight.Normal)
+                     }
+                 } else null)
+         }
+-        if (plainText) SpaceShoulderBadge("RB")
+     }
+ }
+ 
+@@ -477,14 +513,14 @@ private fun SpaceDiscoveryHero(game: GameInfo, compact: Boolean, portrait: Boole
+         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+             Icon(Icons.Outlined.Cloud, contentDescription = null, tint = SpaceWhite,
+                 modifier = Modifier.size(if (compact) 22.dp else 30.dp))
+-            Text(game.title, color = SpaceWhite, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold,
++            Text(game.title, color = SpaceWhite, fontFamily = Inter, fontWeight = FontWeight.Bold,
+                 fontSize = if (compact) 24.sp else if (portrait) 30.sp else 36.sp,
+                 lineHeight = if (compact) 28.sp else if (portrait) 34.sp else 42.sp,
+                 maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
+                 modifier = Modifier.weight(1f, fill = false))
+         }
+         val metadata = spaceHeroMeta(game)
+-        if (metadata.isNotBlank()) Text(metadata, color = SpaceMuted, fontSize = if (compact) 13.sp else 16.sp,
++        if (metadata.isNotBlank()) Text(metadata, color = SpaceMuted, fontFamily = Inter, fontSize = if (compact) 13.sp else 16.sp,
+             modifier = Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+         if (showDescription) gameDescriptionForDetails(game)?.let { description ->
+             Text(description, color = SpaceMuted, fontSize = 14.sp, lineHeight = 22.sp,
+@@ -666,16 +702,6 @@ private fun spaceHeroMeta(game: GameInfo): String = listOfNotNull(
+     "Cloud",
+ ).joinToString("  \u2022  ")
+ 
+-@Composable
+-private fun SpaceShoulderBadge(label: String) {
+-    val badge = RoundedCornerShape(8.dp)
+-    Box(Modifier.padding(horizontal = 6.dp).clip(badge).background(SpaceWhite.copy(alpha = .1f))
+-        .border(1.dp, SpaceMuted.copy(alpha = .6f), badge).padding(horizontal = 8.dp, vertical = 3.dp),
+-        contentAlignment = Alignment.Center) {
+-        Text(label, color = SpaceMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+-    }
+-}
+-
+ private data class SpaceDeviceStatus(
+     val controller: Boolean = false,
+     /** 0 = offline, 1 = Wi-Fi or Ethernet, 2 = mobile data. */
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt
+index 0e39ee0..6919d06 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt
+@@ -92,14 +92,14 @@ internal fun Modifier.spaceSafeViewport(insets: WindowInsets = WindowInsets.disp
+     background(SpaceInk).windowInsetsPadding(insets).clipToBounds()
+ 
+ @Composable
+-internal fun SpaceSceneBackdrop(url: String?) {
++internal fun SpaceSceneBackdrop(url: String?, sharp: Boolean = false) {
+     val reduceMotion = LocalReduceMotion.current
+     Box(Modifier.fillMaxSize().clipToBounds().background(SpaceInk)) {
+         Crossfade(url, animationSpec = tween(if (reduceMotion) 0 else if (LocalSpaceFastNavigation.current) 80 else 480), label = "space-scene") { image ->
+             if (image != null) UrlImage(image, Modifier.fillMaxSize().spaceArtworkArrival(image))
+         }
+-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(SpaceInk.copy(alpha = .96f), SpaceInk.copy(alpha = .28f)))))
+-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(SpaceInk.copy(alpha = .36f), Color.Transparent, SpaceInk))))
++        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(if (sharp) listOf(SpaceInk.copy(alpha = .55f), Color.Transparent) else listOf(SpaceInk.copy(alpha = .96f), SpaceInk.copy(alpha = .28f)))))
++        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(if (sharp) listOf(SpaceInk.copy(alpha = .30f), Color.Transparent, SpaceInk.copy(alpha = .78f)) else listOf(SpaceInk.copy(alpha = .36f), Color.Transparent, SpaceInk))))
+         // Cached, static lighting gives unillustrated screens the same depth as game hubs.
+         // No blur, particles, timers, or per-frame background work on phone/TV GPUs.
+         Box(Modifier.fillMaxSize().drawWithCache {
