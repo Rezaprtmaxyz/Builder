@@ -1,0 +1,276 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
+index 8e7f1fc..8fcff48 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
+@@ -5,6 +5,9 @@ import android.widget.Toast
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.outlined.FavoriteBorder
+ import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.rememberScrollState
+ import androidx.compose.foundation.verticalScroll
+@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.heightIn
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.shape.CircleShape
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material3.AlertDialog
+@@ -1771,6 +1775,10 @@ internal fun ThanksPanel() {
+ 
+ @Composable
+ internal fun SettingsDonationBanner() {
++    if (LocalSpaceUiPresentation.current) {
++        SpaceSupportCard()
++        return
++    }
+     Surface(
+         modifier = Modifier.fillMaxWidth(),
+         shape = RoundedCornerShape(16.dp),
+@@ -1795,6 +1803,7 @@ internal fun SettingsDonationBanner() {
+ private fun DonateButton(
+     modifier: Modifier = Modifier,
+     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
++    showIcon: Boolean = false,
+ ) {
+     val context = LocalContext.current
+     val clipboard = LocalClipboard.current
+@@ -1813,10 +1822,42 @@ private fun DonateButton(
+         modifier = modifier,
+         contentPadding = contentPadding,
+     ) {
++        if (showIcon) {
++            Icon(Icons.Outlined.FavoriteBorder, null, Modifier.size(20.dp))
++            Spacer(Modifier.width(8.dp))
++        }
+         Text(stringResource(R.string.settings_donate), maxLines = 1, overflow = TextOverflow.Ellipsis)
+     }
+ }
+ 
++/** Console settings: titled "Community & Support" card with icon tile, description and Donate action. */
++@Composable
++private fun SpaceSupportCard() {
++    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++        Text(stringResource(R.string.settings_section_community), color = SpaceWhite.copy(alpha = .86f),
++            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
++        val shape = RoundedCornerShape(16.dp)
++        Row(
++            Modifier.fillMaxWidth().clip(shape).background(SpaceWhite.copy(alpha = .05f))
++                .border(1.dp, SpaceWhite.copy(alpha = .12f), shape).padding(14.dp),
++            horizontalArrangement = Arrangement.spacedBy(14.dp),
++            verticalAlignment = Alignment.CenterVertically,
++        ) {
++            Box(Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(SpaceWhite.copy(alpha = .08f)),
++                contentAlignment = Alignment.Center) {
++                Icon(Icons.Outlined.FavoriteBorder, null, tint = SpaceWhite, modifier = Modifier.size(28.dp))
++            }
++            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
++                Text(stringResource(R.string.settings_support_title), color = SpaceWhite,
++                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
++                Text(stringResource(R.string.settings_support_desc), color = SpaceMuted,
++                    style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
++            }
++            DonateButton(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), showIcon = true)
++        }
++    }
++}
++
+ private suspend fun openExternalUrlOrCopy(
+     context: android.content.Context,
+     clipboard: Clipboard,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceSettingsFrame.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceSettingsFrame.kt
+index cfa3edb..f760d15 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceSettingsFrame.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceSettingsFrame.kt
+@@ -1,6 +1,7 @@
+ package com.opencloudgaming.opennow
+ 
+ import androidx.compose.foundation.background
++import androidx.compose.foundation.border
+ import androidx.compose.foundation.layout.*
+ import androidx.compose.foundation.lazy.LazyColumn
+ import androidx.compose.foundation.lazy.LazyRow
+@@ -19,9 +20,15 @@ import androidx.compose.foundation.focusGroup
+ import androidx.compose.ui.input.key.*
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.graphics.vector.ImageVector
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.testTag
+ import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
++import com.opencloudgaming.opennow.ui.controls.LocalControlRowStyle
++import com.opencloudgaming.opennow.ui.controls.LocalControlSectionStyle
++import com.opencloudgaming.opennow.ui.controls.controlSectionStyle
+ 
+ internal val LocalSpaceSettingsEntry = staticCompositionLocalOf<FocusRequester?> { null }
+ 
+@@ -41,12 +48,7 @@ internal fun SpaceSettingsFrame(sections: List<SpaceSettingsSection>, selectedId
+         val rail: @Composable () -> Unit = {
+             if (wide) LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                 items(sections, key = { it.id }) { item ->
+-                    SpaceControl(item.title, rectangular = true, active = item.id == selectedId, modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
+-                        if (event.key == Key.DirectionRight && event.type == KeyEventType.KeyDown) entry.requestFocus() else false
+-                    }, onClick = { onSelect(item.id) }) {
+-                        Icon(item.icon, null, Modifier.size(18.dp))
+-                        Text(item.title, color = SpaceWhite, modifier = Modifier.padding(start = 12.dp).weight(1f), style = MaterialTheme.typography.bodyMedium)
+-                    }
++                    SpaceSettingsRailItem(item, item.id == selectedId, entry) { onSelect(item.id) }
+                 }
+             } else LazyRow(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                 items(sections, key = { it.id }) { item ->
+@@ -58,13 +60,26 @@ internal fun SpaceSettingsFrame(sections: List<SpaceSettingsSection>, selectedId
+         }
+         val controls: @Composable () -> Unit = {
+             Column(Modifier.fillMaxSize().focusRequester(entry).focusGroup().spaceArrival(selectedId).verticalScroll(scroll).padding(horizontal = if (wide) 20.dp else 12.dp).padding(top = 20.dp, bottom = 48.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+-                Text(section.title, color = SpaceWhite, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Light)
+-                content()
++                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
++                    Text(section.title, color = SpaceWhite, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
++                    if (section.summary.isNotBlank()) Text(section.summary, color = SpaceMuted, style = MaterialTheme.typography.bodyLarge)
++                }
++                CompositionLocalProvider(
++                    LocalControlSectionStyle provides controlSectionStyle().copy(
++                        usesCard = true, titleOutsideCard = true, titleStyle = MaterialTheme.typography.titleMedium,
++                        titleWeight = FontWeight.Medium, titleColor = SpaceWhite.copy(alpha = .86f), itemSpacing = 2.dp,
++                        cardColor = SpaceWhite.copy(alpha = .05f), cardBorderColor = SpaceWhite.copy(alpha = .12f),
++                        cardRadius = 16.dp, cardPadding = 6.dp,
++                    ),
++                    LocalControlRowStyle provides LocalControlRowStyle.current?.copy(
++                        containerRest = Color.Transparent, shape = RoundedCornerShape(10.dp)),
++                ) { content() }
+             }
+         }
+         if (wide) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+-            Box(Modifier.weight(.28f)) { rail() }
+-            Box(Modifier.weight(.72f)) { controls() }
++            Box(Modifier.weight(.30f)) { rail() }
++            Box(Modifier.fillMaxHeight().width(1.dp).background(SpaceWhite.copy(alpha = .10f)))
++            Box(Modifier.weight(.70f)) { controls() }
+         } else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+             rail()
+             Box(Modifier.weight(1f)) { controls() }
+@@ -72,3 +87,26 @@ internal fun SpaceSettingsFrame(sections: List<SpaceSettingsSection>, selectedId
+     }
+     }
+ }
++
++/** Rail entry: accent bar, icon, title and a one-line summary, like a console settings menu. */
++@Composable
++private fun SpaceSettingsRailItem(item: SpaceSettingsSection, selected: Boolean, entry: FocusRequester, onClick: () -> Unit) {
++    SpaceControl(item.title, rectangular = true, active = selected, minHeight = 60.dp, horizontalPadding = 0.dp,
++        modifier = Modifier.fillMaxWidth()
++            .border(1.dp, SpaceWhite.copy(alpha = if (selected) .18f else .10f), RoundedCornerShape(4.dp))
++            .onPreviewKeyEvent { event ->
++            if (event.key == Key.DirectionRight && event.type == KeyEventType.KeyDown) entry.requestFocus() else false
++        }, onClick = onClick) {
++        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
++            Box(Modifier.width(4.dp).height(44.dp).clip(RoundedCornerShape(2.dp))
++                .background(if (selected) SpaceIce else Color.Transparent))
++            Icon(item.icon, null, Modifier.padding(start = 14.dp).size(26.dp))
++            Column(Modifier.weight(1f).padding(start = 16.dp, end = 12.dp)) {
++                Text(item.title, color = SpaceWhite, style = MaterialTheme.typography.titleMedium,
++                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                if (item.summary.isNotBlank()) Text(item.summary, color = SpaceMuted,
++                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
++            }
++        }
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index ad29a7b..86ea009 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -302,7 +302,8 @@ internal fun SpaceUiScreen(
+             }
+             CatalogAdPrivacyOptions(catalogAdAccess)
+             if (state.page == AppPage.Settings) {
+-                Box(Modifier.weight(1f).spaceArrival(state.page).padding(top = 12.dp).clip(RoundedCornerShape(24.dp)).background(SpaceInk.copy(alpha = .85f))) {
++                Box(Modifier.weight(1f).spaceArrival(state.page).padding(top = 12.dp).clip(RoundedCornerShape(24.dp)).background(SpaceInk.copy(alpha = .85f))
++                    .border(1.dp, SpaceWhite.copy(alpha = .08f), RoundedCornerShape(24.dp))) {
+                     CompositionLocalProvider(LocalSpaceSettingsEntry provides settingsEntryRequester) { settingsContent() }
+                 }
+             } else if (portrait && state.page == AppPage.Library) {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/ui/controls/ControlRow.kt b/android/app/src/main/java/com/opencloudgaming/opennow/ui/controls/ControlRow.kt
+index 3ee47f0..79ca0e3 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/ui/controls/ControlRow.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/ui/controls/ControlRow.kt
+@@ -292,6 +292,12 @@ data class ControlSectionStyle(
+     val titleWeight: FontWeight,
+     val titleColor: Color,
+     val itemSpacing: Dp,
++    /** Console settings draw the section title above the card instead of inside it. */
++    val titleOutsideCard: Boolean = false,
++    val cardColor: Color? = null,
++    val cardBorderColor: Color? = null,
++    val cardRadius: Dp? = null,
++    val cardPadding: Dp = 14.dp,
+ ) {
+     companion object {
+         @Composable
+@@ -332,17 +338,26 @@ internal fun ControlSection(
+         content()
+     }
+     if (style.usesCard) {
+-        Card(
+-            modifier = modifier.fillMaxWidth(),
+-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+-            shape = RoundedCornerShape(SETTINGS_ROW_RADIUS),
+-        ) {
+-            Column(
+-                Modifier.fillMaxWidth().padding(14.dp),
+-                verticalArrangement = Arrangement.spacedBy(style.itemSpacing),
+-                content = body,
+-            )
++        val card: @Composable () -> Unit = {
++            Card(
++                modifier = if (style.titleOutsideCard) Modifier.fillMaxWidth() else modifier.fillMaxWidth(),
++                colors = CardDefaults.cardColors(containerColor = style.cardColor ?: MaterialTheme.colorScheme.surface),
++                shape = RoundedCornerShape(style.cardRadius ?: SETTINGS_ROW_RADIUS),
++                border = style.cardBorderColor?.let { androidx.compose.foundation.BorderStroke(1.dp, it) },
++            ) {
++                Column(
++                    Modifier.fillMaxWidth().padding(style.cardPadding),
++                    verticalArrangement = Arrangement.spacedBy(style.itemSpacing),
++                    content = if (style.titleOutsideCard) content else body,
++                )
++            }
+         }
++        if (style.titleOutsideCard) {
++            Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
++                if (title.isNotBlank()) Text(title, color = style.titleColor, style = style.titleStyle, fontWeight = style.titleWeight)
++                card()
++            }
++        } else card()
+     } else {
+         Column(
+             modifier.fillMaxWidth(),
+diff --git a/android/app/src/main/res/values-in/strings.xml b/android/app/src/main/res/values-in/strings.xml
+index 7a86266..a5e1899 100644
+--- a/android/app/src/main/res/values-in/strings.xml
++++ b/android/app/src/main/res/values-in/strings.xml
+@@ -1438,4 +1438,7 @@
+     <string name="game_touch_layout_delete_hint">Game ini akan kembali menggunakan layout default.</string>
+     <string name="space_ui_play_game">Mainkan Game</string>
+     <string name="space_ui_menu">Menu</string>
++    <string name="settings_section_community">Komunitas &amp; Dukungan</string>
++    <string name="settings_support_title">Dukung OpenNow</string>
++    <string name="settings_support_desc">OpenNow adalah proyek cloud gaming berbasis komunitas. Donasi Anda membantu proyek tetap berjalan dan pembaruan tetap gratis.</string>
+ </resources>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 6a65485..62ccae3 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1110,4 +1110,7 @@
+     <string name="settings_recording_sharpness_amount_desc">Use a subtle value to avoid halos around edges.</string>
+     <string name="space_ui_play_game">Play Game</string>
+     <string name="space_ui_menu">Menu</string>
++    <string name="settings_section_community">Community &amp; Support</string>
++    <string name="settings_support_title">Support OpenNow</string>
++    <string name="settings_support_desc">OpenNow is a community-driven cloud gaming project. Your donations keep the project running and updates free.</string>
+ </resources>
