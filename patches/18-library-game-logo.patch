@@ -1,0 +1,94 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/GfnApi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/GfnApi.kt
+index 5988a25..dfc5c07 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/GfnApi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/GfnApi.kt
+@@ -2736,6 +2736,7 @@ class GfnCatalogRepository(
+             screenshotUrl = screenshotUrl,
+             screenshotUrls = screenshotUrls,
+             tvBannerUrl = tvBannerUrl,
++            logoUrl = images?.string("GAME_LOGO")?.takeIf { it.isNotBlank() },
+             playType = app.obj("gfn")?.string("playType"),
+             membershipTierLabel = app.obj("gfn")?.string("minimumMembershipTierLabel"),
+             publisherName = app.string("publisherName"),
+@@ -2862,7 +2863,7 @@ class GfnCatalogRepository(
+               shortDescription
+               longDescription
+               publisherName
+-              images { KEY_ART GAME_BOX_ART TV_BANNER HERO_IMAGE SCREENSHOTS }
++              images { KEY_ART GAME_BOX_ART TV_BANNER HERO_IMAGE GAME_LOGO SCREENSHOTS }
+               computedValues { paymentModels { __typename } }
+               variants { ${gfnVariantMetadataFields(includeAppStore)} }
+               gfn { playType playabilityState minimumMembershipTierLabel catalogSkuStrings { SKU_BASED_TAG } }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+index aa0d6c9..785ffe9 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+@@ -1688,6 +1688,7 @@ data class GameInfo(
+     val isInLibrary: Boolean = false,
+     val selectedVariantIndex: Int = 0,
+     val variants: List<GameVariant> = emptyList(),
++    val logoUrl: String? = null,
+ )
+ 
+ private val primaryCatalogStoreKeys = setOf(
+@@ -1762,6 +1763,7 @@ internal fun mergePanelGameWithMetadata(panelGame: GameInfo, metadataGame: GameI
+         screenshotUrl = metadataGame.screenshotUrl ?: panelGame.screenshotUrl,
+         screenshotUrls = (metadataGame.screenshotUrls + panelGame.screenshotUrls).distinct(),
+         tvBannerUrl = metadataGame.tvBannerUrl ?: panelGame.tvBannerUrl,
++        logoUrl = metadataGame.logoUrl ?: panelGame.logoUrl,
+     )
+ 
+ internal fun normalizeGameStore(store: String): String =
+@@ -1873,6 +1875,7 @@ internal fun mergeGameInfo(left: GameInfo, right: GameInfo): GameInfo {
+         screenshotUrl = left.screenshotUrl ?: right.screenshotUrl,
+         screenshotUrls = (left.screenshotUrls + right.screenshotUrls).distinct(),
+         tvBannerUrl = left.tvBannerUrl ?: right.tvBannerUrl,
++        logoUrl = left.logoUrl ?: right.logoUrl,
+         playType = left.playType ?: right.playType,
+         membershipTierLabel = left.membershipTierLabel ?: right.membershipTierLabel,
+         publisherName = left.publisherName ?: right.publisherName,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index 4d74a07..b0c9d33 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -542,6 +542,25 @@ private fun SpaceDiscoveryHero(game: GameInfo, compact: Boolean, portrait: Boole
+ 
+ }
+ 
++/** Shows the game's official logo instead of its name; falls back to the text title when there is no logo or it fails to load. */
++@Composable
++private fun SpaceGameLogoTitle(game: GameInfo?, small: Boolean, fallback: @Composable () -> Unit) {
++    val logo = game?.logoUrl?.trim()?.takeIf { it.startsWith("http") }
++    var failed by remember(logo) { mutableStateOf(false) }
++    if (logo == null || failed) {
++        fallback()
++    } else {
++        coil3.compose.AsyncImage(
++            model = logo,
++            contentDescription = game?.title,
++            modifier = Modifier.fillMaxWidth().heightIn(max = if (small) 64.dp else 112.dp),
++            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
++            alignment = Alignment.CenterStart,
++            onError = { failed = true },
++        )
++    }
++}
++
+ @Composable
+ private fun SpaceLibraryBody(
+     state: OpenNowUiState,
+@@ -564,9 +583,11 @@ private fun SpaceLibraryBody(
+         Column(Modifier.verticalScroll(rememberScrollState()).padding(end = if (portrait) 0.dp else 24.dp),
+             verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 20.dp)) {
+             Text(stringResource(R.string.space_ui_collection), color = SpaceIce, fontSize = 11.sp, letterSpacing = 3.sp)
+-            Text(selectedGame?.title ?: stringResource(R.string.nav_library), color = SpaceWhite,
+-                fontWeight = FontWeight.Light, fontSize = if (portrait || compact) 26.sp else 40.sp,
+-                lineHeight = if (portrait || compact) 32.sp else 46.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
++            SpaceGameLogoTitle(selectedGame, compact || portrait) {
++                Text(selectedGame?.title ?: stringResource(R.string.nav_library), color = SpaceWhite,
++                    fontWeight = FontWeight.Light, fontSize = if (portrait || compact) 26.sp else 40.sp,
++                    lineHeight = if (portrait || compact) 32.sp else 46.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
++            }
+             if (!portrait && !compact) selectedGame?.let(::gameDescriptionForDetails)?.let { description ->
+                 Text(description, color = SpaceMuted, fontSize = 14.sp, lineHeight = 23.sp,
+                     maxLines = 4, overflow = TextOverflow.Ellipsis)
