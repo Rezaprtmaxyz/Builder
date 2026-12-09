@@ -1,0 +1,33 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt
+index 7d90fd2..d07083b 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt
+@@ -91,18 +91,24 @@ internal fun SpaceUiTheme(enabled: Boolean = true,
+ internal fun Modifier.spaceSafeViewport(insets: WindowInsets = WindowInsets.displayCutout): Modifier =
+     background(SpaceInk).windowInsetsPadding(insets).clipToBounds()
+ 
++/** Overlay ink for screens that show game artwork: neutral, so the art keeps its own colors. */
++private val SpaceNeutralInk = Color(0xFF05070C)
++
+ @Composable
+ internal fun SpaceSceneBackdrop(url: String?, sharp: Boolean = false) {
+     val reduceMotion = LocalReduceMotion.current
+-    Box(Modifier.fillMaxSize().clipToBounds().background(Brush.verticalGradient(listOf(SpacePsBlueDeep, SpaceInk)))) {
++    // Blue PS5 wash only on screens without artwork (Settings); artwork screens stay neutral and dark.
++    val hasArt = url != null
++    val ink = if (hasArt) SpaceNeutralInk else SpaceInk
++    Box(Modifier.fillMaxSize().clipToBounds().background(if (hasArt) Brush.verticalGradient(listOf(ink, ink)) else Brush.verticalGradient(listOf(SpacePsBlueDeep, SpaceInk)))) {
+         Crossfade(url, animationSpec = tween(if (reduceMotion) 0 else if (LocalSpaceFastNavigation.current) 80 else 480), label = "space-scene") { image ->
+             if (image != null) UrlImage(image, Modifier.fillMaxSize().spaceArtworkArrival(image))
+         }
+-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(if (sharp) listOf(SpaceInk.copy(alpha = .55f), Color.Transparent) else listOf(SpaceInk.copy(alpha = .96f), SpaceInk.copy(alpha = .28f)))))
+-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(if (sharp) listOf(SpaceInk.copy(alpha = .30f), Color.Transparent, SpaceInk.copy(alpha = .78f)) else listOf(SpaceInk.copy(alpha = .36f), Color.Transparent, SpaceInk))))
++        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(if (sharp) listOf(ink.copy(alpha = .55f), Color.Transparent) else listOf(ink.copy(alpha = .96f), ink.copy(alpha = .28f)))))
++        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(if (sharp) listOf(ink.copy(alpha = .30f), Color.Transparent, ink.copy(alpha = .78f)) else listOf(ink.copy(alpha = .36f), Color.Transparent, ink))))
+         // Cached, static lighting gives unillustrated screens the same depth as game hubs.
+         // No blur, particles, timers, or per-frame background work on phone/TV GPUs.
+-        Box(Modifier.fillMaxSize().drawWithCache {
++        if (!hasArt) Box(Modifier.fillMaxSize().drawWithCache {
+             val horizon = Brush.radialGradient(
+                 listOf(SpacePsBlueGlow.copy(alpha = .34f), Color.Transparent),
+                 center = Offset(size.width * .85f, size.height * 1.05f),
