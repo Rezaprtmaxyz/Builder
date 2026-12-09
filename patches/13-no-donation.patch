@@ -1,0 +1,54 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/AppMonetization.kt b/android/app/src/main/java/com/opencloudgaming/opennow/AppMonetization.kt
+index aa2cec3..73abb1a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/AppMonetization.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/AppMonetization.kt
+@@ -14,6 +14,9 @@ internal const val APP_MONETIZATION_PREFS_NAME = "opennow_monetization"
+ 
+ /** No-ads build: MobileAds is never initialised or requested, and appearance is not ad-gated. */
+ internal const val ADS_ENABLED = false
++
++/** No-donations build: the start-up "support the project" dialog is never shown. */
++internal const val SUPPORT_PROMPTS_ENABLED = false
+ private const val CUSTOMIZATION_UNLOCKED_KEY = "customization_unlocked"
+ 
+ /** Installation-level grants and acknowledgements stay outside editable settings and exports. */
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
+index 5008a31..8cd854d 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
+@@ -960,7 +960,7 @@ private fun OpenNowAppContent(
+                         !state.pendingGfnMembershipActivation &&
+                         state.pendingBatteryOptimizationLaunch == null && state.pendingLaunchRecovery == null &&
+                         state.error == null && !state.loginToolsVisible) {
+-                        if (!state.supportNoticeDismissed && !state.initializing &&
++                        if (SUPPORT_PROMPTS_ENABLED && !state.supportNoticeDismissed && !state.initializing &&
+                             !state.boosteroid.signingIn && state.boosteroid.error == null &&
+                             !spaceUiEnableConfirmationPending && !state.awaitingLaunchInputModeChoice
+                         ) {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
+index 8fcff48..77795ea 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
+@@ -85,6 +85,9 @@ import com.opencloudgaming.opennow.ui.controls.ControlNavigationRow
+ 
+ private const val DONATE_URL = "https://printedwaste.com/donate"
+ 
++/** No-donations build: the Donate button and the Community & Support card are not shown. */
++private const val DONATIONS_ENABLED = false
++
+ @Composable
+ internal fun AppDataSettingsPanel(viewModel: OpenNowViewModel) {
+     var clearCacheConfirmOpen by remember { mutableStateOf(false) }
+@@ -1770,11 +1773,11 @@ internal fun ThanksPanel() {
+     DiscordCommunityLink(
+         summary = stringResource(R.string.discord_community_credits_summary),
+     )
+-    DonateButton(modifier = Modifier.fillMaxWidth())
+ }
+ 
+ @Composable
+ internal fun SettingsDonationBanner() {
++    if (!DONATIONS_ENABLED) return
+     if (LocalSpaceUiPresentation.current) {
+         SpaceSupportCard()
+         return
