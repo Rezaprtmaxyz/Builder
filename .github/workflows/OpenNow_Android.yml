@@ -14,7 +14,7 @@ on:
       branch:
         description: Branch
         required: true
-        default: chizui-dev-bak-noads
+        default: chizui-dev-bak
 
       build_type:
         description: Build Type
@@ -270,6 +270,80 @@ jobs:
             assembleDebug \
             --stacktrace \
             --no-daemon
+
+      - name: Obfuscate UI Assets and Re-sign APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export NODE_OPTIONS="--max-old-space-size=4096"
+          ZIPALIGN="$ANDROID_HOME/build-tools/36.0.0/zipalign"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+
+          while IFS= read -r apk; do
+            echo "Mengacak aset UI di dalam: $apk"
+            WORK_DIR="$RUNNER_TEMP/apk_unpack"
+            UNSIGNED_APK="$RUNNER_TEMP/unsigned.apk"
+            ALIGNED_APK="$RUNNER_TEMP/aligned.apk"
+
+            rm -rf "$WORK_DIR" "$UNSIGNED_APK" "$ALIGNED_APK"
+            mkdir -p "$WORK_DIR"
+            unzip -q "$apk" -d "$WORK_DIR"
+
+            if [ -d "$WORK_DIR/assets" ]; then
+              find "$WORK_DIR/assets" -type f -name "*.js" | while IFS= read -r jsfile; do
+                echo "Obfuscating $(basename "$jsfile")..."
+                npx --yes javascript-obfuscator "$jsfile" \
+                  --output "$jsfile" \
+                  --source-type module \
+                  --compact true \
+                  --identifier-names-generator hexadecimal \
+                  --string-array true \
+                  --string-array-encoding base64 \
+                  --string-array-threshold 0.75 \
+                  --control-flow-flattening false \
+                  --dead-code-injection false \
+                  --self-defending false || \
+                npx --yes javascript-obfuscator "$jsfile" \
+                  --output "$jsfile" \
+                  --source-type script \
+                  --compact true \
+                  --identifier-names-generator hexadecimal \
+                  --string-array true \
+                  --string-array-encoding base64 \
+                  --string-array-threshold 0.75 \
+                  --control-flow-flattening false \
+                  --dead-code-injection false \
+                  --self-defending false
+              done
+            fi
+
+            (
+              cd "$WORK_DIR"
+              UNCOMPRESSED=()
+              [ -f "resources.arsc" ] && UNCOMPRESSED+=("resources.arsc")
+              [ -d "lib" ] && UNCOMPRESSED+=("lib/")
+
+              if [ ${#UNCOMPRESSED[@]} -gt 0 ]; then
+                zip -0 -q -r "$UNSIGNED_APK" "${UNCOMPRESSED[@]}"
+                zip -9 -q -r "$UNSIGNED_APK" . -x "resources.arsc" "lib/*" "META-INF/*"
+              else
+                zip -9 -q -r "$UNSIGNED_APK" . -x "META-INF/*"
+              fi
+            )
+
+            "$ZIPALIGN" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            "$APKSIGNER" sign \
+              --ks "$HOME/.android/debug.keystore" \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --out "$apk" \
+              "$ALIGNED_APK"
+          done < <(
+            find source/android/app/build/outputs/apk \
+              -type f \
+              -name "*.apk"
+          )
 
       - name: Show Built APKs
         shell: bash
