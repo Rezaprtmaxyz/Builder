@@ -1,0 +1,47 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index 5152416..4d74a07 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -370,6 +370,12 @@ internal fun SpaceUiScreen(
+                         if (state.activeSession != null) SpaceControl(stringResource(R.string.action_resume), onClick = onResumeSession)
+                         if (games.isNotEmpty()) {
+                             val railLaunchHint = stringResource(R.string.space_ui_play_game)
++                            // Slide the rail smoothly whenever the selection moves (D-pad, controller or arrows).
++                            var railMotionReady by remember { mutableStateOf(false) }
++                            LaunchedEffect(selectedIndex, reduceMotion) {
++                                if (!railMotionReady) railMotionReady = true
++                                else if (!reduceMotion && selectedIndex in games.indices) listState.animateScrollToItem(selectedIndex)
++                            }
+                             LazyRow(state = listState, modifier = Modifier.fillMaxWidth().focusGroup().testTag("space-game-rail")
+                                 .onPreviewKeyEvent { event ->
+                                     if (inputEnabled && event.key == Key.DirectionDown) {
+@@ -384,12 +390,12 @@ internal fun SpaceUiScreen(
+                                     val tileSize by androidx.compose.animation.core.animateDpAsState(
+                                         targetValue = if (isSelected) railFocused else railBase,
+                                         animationSpec = if (reduceMotion) androidx.compose.animation.core.snap<Dp>()
+-                                            else androidx.compose.animation.core.tween<Dp>(180),
++                                            else androidx.compose.animation.core.tween<Dp>(if (LocalSpaceFastNavigation.current) 90 else 260),
+                                         label = "space-rail-tile-size")
+                                     val tileAspect by androidx.compose.animation.core.animateFloatAsState(
+                                         targetValue = if (!portraitRail) 16f / 9f else if (isSelected) 1.6f else 1.25f,
+                                         animationSpec = if (reduceMotion) androidx.compose.animation.core.snap<Float>()
+-                                            else androidx.compose.animation.core.tween<Float>(180),
++                                            else androidx.compose.animation.core.tween<Float>(if (LocalSpaceFastNavigation.current) 90 else 260),
+                                         label = "space-rail-tile-aspect")
+                                     SpaceGameTile(game = item, selected = isSelected,
+                                         compact = compact, reduceMotion = reduceMotion,
+@@ -412,7 +418,13 @@ internal fun SpaceUiScreen(
+                             if (showRailTitle) Text(game.title, color = SpaceWhite, fontSize = 18.sp, maxLines = 1,
+                                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp, top = 2.dp))
+                             if (showHero) Column(Modifier.padding(start = 4.dp, top = if (compact) 6.dp else 24.dp)) {
+-                                SpaceDiscoveryHero(game, compact, portrait, showDescription = false)
++                                androidx.compose.animation.Crossfade(
++                                    targetState = game.id,
++                                    animationSpec = androidx.compose.animation.core.tween<Float>(
++                                        if (reduceMotion) 0 else if (LocalSpaceFastNavigation.current) 60 else 260),
++                                    label = "space-discover-hero") { heroId ->
++                                    SpaceDiscoveryHero(games.firstOrNull { it.id == heroId } ?: game, compact, portrait, showDescription = false)
++                                }
+                                 val playLabel = stringResource(R.string.space_ui_play_game)
+                                 val browseLabel = stringResource(R.string.space_ui_browse_all)
+                                 Row(Modifier.padding(top = if (compact) 10.dp else 22.dp),

@@ -1,0 +1,39 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
+index 2c689ff..c377a87 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
+@@ -78,7 +78,6 @@ internal fun SpaceGameHubWide(
+         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp)) {
+             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                 SpaceBackButton(Modifier.testTag("space-hub-back"), onClick = onDismiss)
+-                HubBadge()
+             }
+             Spacer(Modifier.weight(1f))
+             Text(
+@@ -133,7 +132,6 @@ internal fun SpaceGameHubWide(
+                         onClick = { launch(GameDetailsLaunchAction.PlayOnTv) })
+                 }
+             }
+-            OwnershipStatusRow(game, compact = true)
+             GameAvailabilityBanner(game.availability(defaultVariantId), compact = true)
+         }
+ 
+@@ -185,18 +183,6 @@ internal fun SpaceGameHubWide(
+     }
+ }
+ 
+-@Composable
+-private fun HubBadge() {
+-    Row(Modifier.clip(RoundedCornerShape(50)).background(SpaceWhite.copy(alpha = .10f))
+-        .border(1.dp, SpaceWhite.copy(alpha = .16f), RoundedCornerShape(50))
+-        .padding(horizontal = 14.dp, vertical = 9.dp),
+-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+-        Box(Modifier.size(16.dp).clip(RoundedCornerShape(5.dp)).background(SpaceIce))
+-        Text("OpenNow", color = SpaceWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+-        Text("•  Game Hub", color = SpaceMuted, fontSize = 14.sp)
+-    }
+-}
+-
+ @Composable
+ private fun HubCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+     val shape = RoundedCornerShape(20.dp)

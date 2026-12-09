@@ -1,0 +1,18 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
+index d077169..7569f19 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
+@@ -895,11 +895,8 @@ internal fun StreamScreen(
+         }
+     }
+     LaunchedEffect(streamReady, streamStats) {
+-        val candidate = if (streamReady) {
+-            streamNetworkWarning(streamStats)
+-        } else {
+-            null
+-        }
++        // The in-stream connection warning banner ("x% packet loss. You may experience lag...") is disabled.
++        val candidate: StreamNetworkWarning? = null
+         networkWarningGate.update(candidate)?.let { warning ->
+             networkNotice = warning
+             networkNoticeSequence += 1

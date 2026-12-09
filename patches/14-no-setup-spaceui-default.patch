@@ -1,0 +1,50 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/AndroidSetupFlow.kt b/android/app/src/main/java/com/opencloudgaming/opennow/AndroidSetupFlow.kt
+index 59b46d9..00216c0 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/AndroidSetupFlow.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/AndroidSetupFlow.kt
+@@ -85,8 +85,9 @@ internal enum class SetupTouchMouseChoice {
+ 
+ internal fun setupSteps(): List<SetupStep> = SetupStep.entries.toList()
+ 
+-internal fun shouldShowSetupFlow(settings: AppSettings): Boolean =
+-    settings.setupFlowCompletedVersion < SETUP_FLOW_VERSION
++// First-run setup is removed: the app goes straight to the main UI after login.
++@Suppress("UNUSED_PARAMETER")
++internal fun shouldShowSetupFlow(settings: AppSettings): Boolean = false
+ 
+ /** Returning users only need to see the revised service notice, not redo their preferences. */
+ internal fun isSetupUpgradeNotice(settings: AppSettings): Boolean =
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/FirstInstallDefaults.kt b/android/app/src/main/java/com/opencloudgaming/opennow/FirstInstallDefaults.kt
+index c84b7c2..2d8e55e 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/FirstInstallDefaults.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/FirstInstallDefaults.kt
+@@ -12,13 +12,15 @@ package com.opencloudgaming.opennow
+  * Fields not listed here retain the constructor defaults in AppSettings, StreamSettings, and
+  * AndroidTouchSettings. Add any of those fields here when a fresh-install override is needed.
+  */
++@Suppress("UNUSED_PARAMETER")
+ internal fun firstInstallSettings(
+     playStoreRelease: Boolean,
+     androidTvProfile: Boolean = false,
+     gamingHandheld: Boolean = false,
+ ): AppSettings =
++    // Space UI is the default shell on every device (it only shows after login).
+     (if (playStoreRelease) playStoreFirstInstallSettings() else apkFirstInstallSettings())
+-        .copy(experimentalSpaceUi = androidTvProfile || gamingHandheld)
++        .copy(experimentalSpaceUi = true)
+ 
+ // Also resolves "Default" for older saved settings which have no video-output choice yet.
+ internal fun defaultStreamVideoOutput(playStoreRelease: Boolean): StreamVideoOutput =
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt
+index f7fd983..abb1304 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt
+@@ -140,7 +140,7 @@ class MainActivity : ComponentActivity() {
+                         inStream = state.page == AppPage.Stream,
+                     ),
+                 )
+-                spaceUiOrientationLocked = state.settings.experimentalSpaceUi
++                spaceUiOrientationLocked = state.settings.experimentalSpaceUi && state.hasCloudAccount
+                 applyPhoneStreamOrientationLock(
+                     shouldLockPhoneStreamLandscape(state, resources.configuration.smallestScreenWidthDp),
+                 )
