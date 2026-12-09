@@ -14,7 +14,7 @@ on:
       branch:
         description: Branch
         required: true
-        default: chizui-dev-bak
+        default: chizui-dev-bak-noads
 
       build_type:
         description: Build Type
@@ -116,10 +116,13 @@ jobs:
           IFS=$'\n' SORTED_PATCHES=($(sort <<<"${PATCH_FILES[*]}"))
           unset IFS
 
+          git -C source config user.name "Builder"
+          git -C source config user.email "builder@users.noreply.github.com"
+
           for patch in "${SORTED_PATCHES[@]}"; do
             echo "Applying $(basename "$patch")..."
-            git -C source apply --check "$patch"
-            git -C source apply "$patch"
+            sed -i 's/\r$//' "$patch"
+            git -C source apply --3way --ignore-whitespace "$patch"
           done
 
       - name: Setup Java
@@ -222,6 +225,21 @@ jobs:
             -keystore "$HOME/.android/debug.keystore" \
             -storepass android \
             -alias androiddebugkey
+
+      - name: Bump versionCode
+        working-directory: source/android
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          NEW_CODE=$((216 + ${{ github.run_number }}))
+          echo "Nomor versi APK dinaikkan menjadi: $NEW_CODE"
+
+          find . -maxdepth 3 \( -name "build.gradle" -o -name "build.gradle.kts" \) -exec \
+            sed -i -E "s/(versionCode[[:space:]]*=*[[:space:]]*)[0-9]+/\1$NEW_CODE/g" {} +
+
+          find . -maxdepth 3 -name "gradle.properties" -exec \
+            sed -i -E "s/(VERSION_CODE[[:space:]]*=[[:space:]]*)[0-9]+/\1$NEW_CODE/g" {} +
 
       - name: Make Gradle Executable
         working-directory: source/android
