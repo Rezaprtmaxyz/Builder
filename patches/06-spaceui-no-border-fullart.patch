@@ -1,0 +1,40 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index 9728193..46008f7 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -375,6 +375,7 @@ internal fun SpaceUiScreen(
+                                         showTitle = false,
+                                         cornerRadius = 22.dp,
+                                         launchHint = if (isSelected) railLaunchHint else null,
++                                        wideArtwork = !portraitRail,
+                                         modifier = if (isSelected) Modifier.focusRequester(selectedRequester) else Modifier,
+                                         onFocused = {
+                                             if (state.page == AppPage.Library) librarySelectedId = item.id
+@@ -568,7 +569,7 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+     showPremiumMarker: Boolean, modifier: Modifier, onFocused: () -> Unit, onClick: () -> Unit,
+     portraitArtwork: Boolean = false, fillWidth: Boolean = false,
+     artworkSize: Dp = if (compact) 98.dp else 134.dp, artworkAspectRatio: Float = 1f,
+-    showTitle: Boolean = true, cornerRadius: Dp = 14.dp, launchHint: String? = null) {
++    showTitle: Boolean = true, cornerRadius: Dp = 14.dp, launchHint: String? = null, wideArtwork: Boolean = false) {
+     val premiumMarker = showPremiumMarker && game.hasPremiumMembershipMarker()
+     val premiumDescription = stringResource(R.string.catalog_premium_marker)
+     var focused by remember { mutableStateOf(false) }
+@@ -595,10 +596,15 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+         Box((if (portraitArtwork || fillWidth) Modifier.fillMaxWidth().aspectRatio(if (portraitArtwork) 628f / 888f else 1f)
+             else Modifier.height(artworkSize).aspectRatio(artworkAspectRatio))
+             .testTag("space-game-art-${game.id}").then(interaction.modifier)
+-            .spaceFocusFrame(focused || interaction.hovered, cornerRadius, hovered = interaction.hovered)
+-            .border(if (selected) 3.dp else 1.dp, if (selected) (if (launchHint != null) SpaceWhite.copy(alpha = .92f) else SpaceIce.copy(alpha = .8f)) else SpaceWhite.copy(alpha = .16f), shape)) {
++            .then(if (showTitle) Modifier.spaceFocusFrame(focused || interaction.hovered, cornerRadius, hovered = interaction.hovered) else Modifier)
++            .then(if (showTitle) Modifier.border(if (selected) 3.dp else 1.dp, if (selected) (if (launchHint != null) SpaceWhite.copy(alpha = .92f) else SpaceIce.copy(alpha = .8f)) else SpaceWhite.copy(alpha = .16f), shape) else Modifier)) {
+             Box(Modifier.fillMaxSize().clip(shape).background(SpaceInk)) {
+-                UrlImage(catalogCardImageUrl(game, tvProfile = !verticalArtwork, requestWidth = if (verticalArtwork || selected) 512 else if (artworkSize >= 100.dp) 448 else 272), Modifier.fillMaxSize())
++                val tileImageUrl = if (wideArtwork) {
++                    (game.tvBannerUrl?.takeIf { it.isNotBlank() } ?: game.screenshotUrl?.takeIf { it.isNotBlank() }
++                        ?: game.imageUrl?.takeIf { it.isNotBlank() })?.let { optimizedNvidiaImageUrl(it, width = if (selected) 800 else 480) }
++                } else catalogCardImageUrl(game, tvProfile = !verticalArtwork, requestWidth = if (verticalArtwork || selected) 512 else if (artworkSize >= 100.dp) 448 else 272)
++                UrlImage(tileImageUrl, Modifier.fillMaxSize(),
++                    contentScale = if (showTitle) androidx.compose.ui.layout.ContentScale.Crop else androidx.compose.ui.layout.ContentScale.Fit)
+                 if (showTitle) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, SpaceInk.copy(alpha = .92f)))))
+                 Box(Modifier.fillMaxSize().spaceTileHighlight(interaction.emphasis))
+                 if (showTitle) Text(game.title, color = SpaceWhite, fontSize = if (verticalArtwork) 14.sp else if (compact) 10.sp else 12.sp,
