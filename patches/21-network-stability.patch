@@ -1,0 +1,317 @@
+21-network-stability
+
+Catatan: izin WAKE_LOCK, ACCESS_NETWORK_STATE, dan ACCESS_WIFI_STATE sudah ada di manifest, jadi tidak ditambah ulang.
+Sakelar batas bitrate seluler ada di Stream Settings (OpenNowSettingsScreens.kt, di bawah L4S), karena OpenNowSettingsPanels.kt tidak memuat pengaturan stream.
+
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index a877961..f502209 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -65,6 +65,7 @@
+     <application
+         android:name=".OpenNowApplication"
+         android:allowBackup="false"
++        android:appCategory="game"
+         android:banner="@drawable/opennow_banner"
+         android:hardwareAccelerated="true"
+         android:icon="@drawable/opennow_icon"
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt
+index abb1304..247c472 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt
+@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
+     private val mascotActivity = MascotActivityTracker()
+     private val queueStatusNotifier by lazy { AndroidQueueStatusNotifier(this) }
+     private val streamKeepAliveNotifier by lazy { AndroidStreamKeepAliveNotifier(this) }
++    private val networkStability by lazy { NetworkStabilityHelper(this) }
+     private var notificationPermissionRequested = false
+     private var lastHatXKeyCode: Int? = null
+     private var lastHatYKeyCode: Int? = null
+@@ -134,6 +135,7 @@ class MainActivity : ComponentActivity() {
+                 queueStatusNotifier.update(state)
+                 streamKeepAliveNotifier.update(state)
+                 val streamActive = state.page == AppPage.Stream && state.streamStatus != "idle"
++                networkStability.setStreamActive(streamActive)
+                 applySystemWallpaperWindow(
+                     shouldShowSystemWallpaperBackground(
+                         settings = state.settings,
+@@ -220,6 +222,7 @@ class MainActivity : ComponentActivity() {
+     override fun onResume() {
+         super.onResume()
+         mascotActivity.updateResumed(true)
++        networkStability.setForeground(true)
+         if (startupDataReady) {
+             viewModel.setAndroidPictureInPictureActive(isAndroidPictureInPictureActive())
+             // A process that was frozen or killed by an aggressive OEM memory manager comes back
+@@ -240,6 +243,7 @@ class MainActivity : ComponentActivity() {
+ 
+     override fun onPause() {
+         mascotActivity.updateResumed(false)
++        networkStability.setForeground(false)
+         super.onPause()
+     }
+ 
+@@ -297,6 +301,7 @@ class MainActivity : ComponentActivity() {
+ 
+     override fun onStop() {
+         super.onStop()
++        networkStability.setForeground(false)
+         // Backgrounding mid-tap gives us no UP or CANCEL, so without this the host keeps the mouse
+         // button held down. PiP does not stop the activity, hence the separate call above.
+         NativeStreamInputRouter.releaseInputForLifecycle("activity-stopped")
+@@ -476,6 +481,7 @@ class MainActivity : ComponentActivity() {
+     }
+ 
+     override fun onDestroy() {
++        networkStability.shutdown()
+         externalMousePointerCaptureEnabled = false
+         cancelExternalMousePointerCapture()
+         if (isFinishing) {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+index 785ffe9..646dbff 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+@@ -224,6 +224,8 @@ data class StreamSettings(
+     val browserClientMode: Boolean = false,
+     val experimentalDynamicNetworkAdjustment: Boolean = false,
+     val experimentalDynamicMinimumBitrateMbps: Int = 5,
++    /** Caps the requested bitrate at 3 Mbps while the device is on mobile data. */
++    val limitBitrateOnCellular: Boolean = true,
+     val mouseSensitivity: Float = 1f,
+     /** Null preserves the shared mouse sensitivity used by older saved settings. */
+     val touchMouseSensitivity: Float? = null,
+@@ -255,6 +257,7 @@ internal fun StreamSettings.withUserStreamOptionsFrom(source: StreamSettings): S
+         browserClientMode = source.browserClientMode,
+         experimentalDynamicNetworkAdjustment = source.experimentalDynamicNetworkAdjustment,
+         experimentalDynamicMinimumBitrateMbps = source.experimentalDynamicMinimumBitrateMbps,
++        limitBitrateOnCellular = source.limitBitrateOnCellular,
+         recordingBitrateMbps = source.recordingBitrateMbps,
+         recordingFps = source.recordingFps,
+         recordingSharpeningEnabled = source.recordingSharpeningEnabled,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/NetworkStabilityHelper.kt b/android/app/src/main/java/com/opencloudgaming/opennow/NetworkStabilityHelper.kt
+new file mode 100644
+index 0000000..185a131
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/NetworkStabilityHelper.kt
+@@ -0,0 +1,169 @@
++package com.opencloudgaming.opennow
++
++import android.app.GameManager
++import android.app.GameState
++import android.content.Context
++import android.net.ConnectivityManager
++import android.net.Network
++import android.net.NetworkCapabilities
++import android.net.wifi.WifiManager
++import android.os.Build
++import android.os.PowerManager
++
++/** Bitrate ceiling applied on mobile data when the "limit bitrate on mobile data" switch is on. */
++internal const val CELLULAR_BITRATE_CAP_MBPS = 3
++
++/**
++ * Keeps the radio and CPU awake while a stream is on screen: a partial wake lock (no CPU or modem
++ * micro-sleep on mobile data), the Android 13+ game state, and on Wi-Fi a low-latency Wi-Fi lock.
++ * Everything is held only while a stream is active and the activity is in the foreground, and is
++ * released on stream end, pause, stop and destroy.
++ */
++internal class NetworkStabilityHelper(context: Context) {
++    private val appContext = context.applicationContext
++    private var streamActive = false
++    private var foreground = false
++    private var held = false
++    private var wakeLock: PowerManager.WakeLock? = null
++    private var wifiLock: WifiManager.WifiLock? = null
++    private var networkCallback: ConnectivityManager.NetworkCallback? = null
++
++    @Synchronized
++    fun setStreamActive(value: Boolean) {
++        streamActive = value
++        sync()
++    }
++
++    @Synchronized
++    fun setForeground(value: Boolean) {
++        foreground = value
++        sync()
++    }
++
++    /** Drops every lock for good; call from onDestroy. */
++    @Synchronized
++    fun shutdown() {
++        streamActive = false
++        foreground = false
++        sync()
++    }
++
++    private fun sync() {
++        if (streamActive && foreground) acquire() else release()
++    }
++
++    private fun acquire() {
++        if (held) return
++        held = true
++        runCatching {
++            val power = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
++            wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpenNow:NetworkStability")?.apply {
++                setReferenceCounted(false)
++                acquire(WAKE_LOCK_TIMEOUT_MS)
++            }
++        }
++        setGameState(active = true)
++        updateWifiLock(isOnWifi(appContext))
++        registerNetworkCallback()
++    }
++
++    private fun release() {
++        if (!held) return
++        held = false
++        unregisterNetworkCallback()
++        releaseWifiLock()
++        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
++        wakeLock = null
++        setGameState(active = false)
++    }
++
++    private fun setGameState(active: Boolean) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
++        runCatching {
++            val manager = appContext.getSystemService(GameManager::class.java) ?: return
++            val mode = if (active) GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE else GameState.MODE_NONE
++            manager.setGameState(GameState(false, mode))
++        }
++    }
++
++    @Synchronized
++    private fun updateWifiLock(onWifi: Boolean) {
++        if (!held) return
++        if (!onWifi) {
++            releaseWifiLock()
++            return
++        }
++        if (wifiLock?.isHeld == true) return
++        runCatching {
++            val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
++            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
++            } else {
++                @Suppress("DEPRECATION")
++                WifiManager.WIFI_MODE_FULL_HIGH_PERF
++            }
++            wifiLock = wifi.createWifiLock(mode, "OpenNow:NetworkStability").apply {
++                setReferenceCounted(false)
++                acquire()
++            }
++        }
++    }
++
++    private fun releaseWifiLock() {
++        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
++        wifiLock = null
++    }
++
++    private fun registerNetworkCallback() {
++        val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
++        val callback = object : ConnectivityManager.NetworkCallback() {
++            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
++                updateWifiLock(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
++            }
++
++            override fun onLost(network: Network) {
++                updateWifiLock(false)
++            }
++        }
++        runCatching {
++            connectivity.registerDefaultNetworkCallback(callback)
++            networkCallback = callback
++        }
++    }
++
++    private fun unregisterNetworkCallback() {
++        val callback = networkCallback ?: return
++        networkCallback = null
++        val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
++        runCatching { connectivity.unregisterNetworkCallback(callback) }
++    }
++
++    companion object {
++        private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
++
++        private fun activeCapabilities(context: Context): NetworkCapabilities? {
++            val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
++            return runCatching { connectivity?.getNetworkCapabilities(connectivity.activeNetwork) }.getOrNull()
++        }
++
++        fun isOnWifi(context: Context): Boolean =
++            activeCapabilities(context)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
++
++        fun isOnCellular(context: Context): Boolean {
++            val capabilities = activeCapabilities(context) ?: return false
++            return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
++                !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
++                !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
++        }
++    }
++}
++
++/** Caps the requested bitrate at [CELLULAR_BITRATE_CAP_MBPS] while on mobile data, if the user left the switch on. */
++internal fun StreamSettings.withCellularBitrateCap(context: Context): StreamSettings {
++    if (!limitBitrateOnCellular || maxBitrateMbps <= CELLULAR_BITRATE_CAP_MBPS) return this
++    if (!NetworkStabilityHelper.isOnCellular(context)) return this
++    return copy(
++        maxBitrateMbps = CELLULAR_BITRATE_CAP_MBPS,
++        experimentalDynamicMinimumBitrateMbps = minOf(experimentalDynamicMinimumBitrateMbps, CELLULAR_BITRATE_CAP_MBPS),
++    )
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+index 8d12189..1c1173d 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+@@ -1888,6 +1888,13 @@ private fun SettingsContent(
+                 ) {
+                     viewModel.updateStreamSettings { s -> s.copy(enableL4S = it) }
+                 }
++                SettingSwitch(
++                    label = stringResource(R.string.settings_cellular_bitrate_limit),
++                    checked = settings.stream.limitBitrateOnCellular,
++                    description = stringResource(R.string.settings_cellular_bitrate_limit_desc),
++                ) {
++                    viewModel.updateStreamSettings { s -> s.copy(limitBitrateOnCellular = it) }
++                }
+                 if (deviceHasBattery) {
+                     Text(
+                         text = stringResource(R.string.settings_battery_optimization_title),
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowViewModel.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowViewModel.kt
+index bc1a459..e22b962 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowViewModel.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowViewModel.kt
+@@ -3997,6 +3997,7 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
+     private fun effectiveStreamSettings(): StreamSettings {
+         return streamSettingsBeforeDeviceAdjustment().adjustedForDevice(state.value.codecReport)
+             .withHdrDeviceSupport(getApplication())
++            .withCellularBitrateCap(getApplication())
+     }
+ 
+     private fun resumeSettingsForActiveSession(active: ActiveSessionInfo, requested: StreamSettings): StreamSettings {
+diff --git a/android/app/src/main/res/values-in/strings.xml b/android/app/src/main/res/values-in/strings.xml
+index ab10245..554d3cb 100644
+--- a/android/app/src/main/res/values-in/strings.xml
++++ b/android/app/src/main/res/values-in/strings.xml
+@@ -1562,4 +1562,6 @@
+     <string name="settings_section_community">Komunitas &amp; Dukungan</string>
+     <string name="settings_support_title">Dukung OpenNow</string>
+     <string name="settings_support_desc">OpenNow adalah proyek cloud gaming berbasis komunitas. Donasi Anda membantu proyek tetap berjalan dan pembaruan tetap gratis.</string>
++    <string name="settings_cellular_bitrate_limit">Batasi bitrate di data seluler</string>
++    <string name="settings_cellular_bitrate_limit_desc">Membatasi stream maksimal 3 Mbps saat memakai data seluler. Wi-Fi dan Ethernet tidak terpengaruh.</string>
+ </resources>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 62ccae3..3c87ea3 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1113,4 +1113,6 @@
+     <string name="settings_section_community">Community &amp; Support</string>
+     <string name="settings_support_title">Support OpenNow</string>
+     <string name="settings_support_desc">OpenNow is a community-driven cloud gaming project. Your donations keep the project running and updates free.</string>
++    <string name="settings_cellular_bitrate_limit">Limit bitrate on mobile data</string>
++    <string name="settings_cellular_bitrate_limit_desc">Caps the stream at 3 Mbps while connected through mobile data. Wi-Fi and Ethernet are not affected.</string>
+ </resources>
