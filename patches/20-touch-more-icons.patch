@@ -1,0 +1,396 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt b/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt
+index 90704ab..b1ae855 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt
+@@ -66,6 +66,127 @@ internal enum class TouchButtonIcon(val vector: ImageVector, @StringRes val labe
+     Talisman(TouchActionIcons.Talisman, R.string.touch_icon_talisman),
+     Settings(TouchActionIcons.Settings, R.string.touch_icon_settings),
+     Pause(TouchActionIcons.Pause, R.string.touch_icon_pause),
++    Walk(Icons.Default.DirectionsWalk, R.string.touch_icon_walk),
++    Bike(Icons.Default.DirectionsBike, R.string.touch_icon_bike),
++    Stand(Icons.Default.AccessibilityNew, R.string.touch_icon_stand),
++    Pose(Icons.Default.Accessibility, R.string.touch_icon_pose),
++    Strength(Icons.Default.FitnessCenter, R.string.touch_icon_strength),
++    Swim(Icons.Default.Pool, R.string.touch_icon_swim),
++    Row(Icons.Default.Rowing, R.string.touch_icon_row),
++    Throw(Icons.Default.SportsHandball, R.string.touch_icon_throw),
++    Punch(Icons.Default.SportsMma, R.string.touch_icon_punch),
++    Kick(Icons.Default.SportsKabaddi, R.string.touch_icon_kick),
++    Helmet(Icons.Default.SportsMotorsports, R.string.touch_icon_helmet),
++    Up(Icons.Default.KeyboardArrowUp, R.string.touch_icon_up),
++    Down(Icons.Default.KeyboardArrowDown, R.string.touch_icon_down),
++    Left(Icons.Default.KeyboardArrowLeft, R.string.touch_icon_left),
++    Right(Icons.Default.KeyboardArrowRight, R.string.touch_icon_right),
++    Forward(Icons.Default.ArrowUpward, R.string.touch_icon_forward),
++    Backward(Icons.Default.ArrowDownward, R.string.touch_icon_backward),
++    SwapVertical(Icons.Default.SwapVert, R.string.touch_icon_swap_vertical),
++    Swap(Icons.Default.SwapHoriz, R.string.touch_icon_swap),
++    RotateLeft(Icons.Default.RotateLeft, R.string.touch_icon_rotate_left),
++    RotateRight(Icons.Default.RotateRight, R.string.touch_icon_rotate_right),
++    SwitchWeapon(Icons.Default.Cached, R.string.touch_icon_switch_weapon),
++    Cycle(Icons.Default.Autorenew, R.string.touch_icon_cycle),
++    Replay(Icons.Default.Replay, R.string.touch_icon_replay),
++    Undo(Icons.Default.Undo, R.string.touch_icon_undo),
++    Focus(Icons.Default.CenterFocusStrong, R.string.touch_icon_focus),
++    LockOn(Icons.Default.CenterFocusWeak, R.string.touch_icon_lock_on),
++    TargetFocus(Icons.Default.FilterCenterFocus, R.string.touch_icon_target_focus),
++    Locate(Icons.Default.MyLocation, R.string.touch_icon_locate),
++    Scan(Icons.Default.LocationSearching, R.string.touch_icon_scan),
++    Scope(Icons.Default.Adjust, R.string.touch_icon_scope),
++    Crosshair(Icons.Default.TrackChanges, R.string.touch_icon_crosshair),
++    Target(Icons.Default.RadioButtonChecked, R.string.touch_icon_target),
++    Look(Icons.Default.Visibility, R.string.touch_icon_look),
++    Hide(Icons.Default.VisibilityOff, R.string.touch_icon_hide),
++    Observe(Icons.Default.RemoveRedEye, R.string.touch_icon_observe),
++    Search(Icons.Default.Search, R.string.touch_icon_search),
++    ZoomIn(Icons.Default.ZoomIn, R.string.touch_icon_zoom_in),
++    ZoomOut(Icons.Default.ZoomOut, R.string.touch_icon_zoom_out),
++    Compass(Icons.Default.Explore, R.string.touch_icon_compass),
++    Navigate(Icons.Default.Navigation, R.string.touch_icon_navigate),
++    Waypoint(Icons.Default.NearMe, R.string.touch_icon_waypoint),
++    Marker(Icons.Default.Place, R.string.touch_icon_marker),
++    Fly(Icons.Default.Flight, R.string.touch_icon_fly),
++    TakeOff(Icons.Default.FlightTakeoff, R.string.touch_icon_take_off),
++    Land(Icons.Default.FlightLand, R.string.touch_icon_land),
++    Boat(Icons.Default.DirectionsBoat, R.string.touch_icon_boat),
++    Motorcycle(Icons.Default.TwoWheeler, R.string.touch_icon_motorcycle),
++    Truck(Icons.Default.LocalShipping, R.string.touch_icon_truck),
++    Speedometer(Icons.Default.Speed, R.string.touch_icon_speedometer),
++    Hammer(Icons.Default.Gavel, R.string.touch_icon_hammer),
++    Fire(Icons.Default.Whatshot, R.string.touch_icon_fire),
++    Flash(Icons.Default.FlashOn, R.string.touch_icon_flash),
++    Armor(Icons.Default.Security, R.string.touch_icon_armor),
++    Guard(Icons.Default.VerifiedUser, R.string.touch_icon_guard),
++    Block(Icons.Default.Block, R.string.touch_icon_block),
++    Danger(Icons.Default.Warning, R.string.touch_icon_danger),
++    Bandage(Icons.Default.Healing, R.string.touch_icon_bandage),
++    Medkit(Icons.Default.LocalHospital, R.string.touch_icon_medkit),
++    Pharmacy(Icons.Default.LocalPharmacy, R.string.touch_icon_pharmacy),
++    Special(Icons.Default.Stars, R.string.touch_icon_special),
++    StarOutline(Icons.Default.StarBorder, R.string.touch_icon_star_outline),
++    Trophy(Icons.Default.EmojiEvents, R.string.touch_icon_trophy),
++    Pet(Icons.Default.Pets, R.string.touch_icon_pet),
++    Dice(Icons.Default.Casino, R.string.touch_icon_dice),
++    Coin(Icons.Default.MonetizationOn, R.string.touch_icon_coin),
++    Shop(Icons.Default.ShoppingCart, R.string.touch_icon_shop),
++    Store(Icons.Default.Store, R.string.touch_icon_store),
++    Lock(Icons.Default.Lock, R.string.touch_icon_lock),
++    Unlock(Icons.Default.LockOpen, R.string.touch_icon_unlock),
++    Fingerprint(Icons.Default.Fingerprint, R.string.touch_icon_fingerprint),
++    Record(Icons.Default.Videocam, R.string.touch_icon_record),
++    Mute(Icons.Default.MicOff, R.string.touch_icon_mute),
++    VolumeUp(Icons.Default.VolumeUp, R.string.touch_icon_volume_up),
++    VolumeOff(Icons.Default.VolumeOff, R.string.touch_icon_volume_off),
++    Music(Icons.Default.MusicNote, R.string.touch_icon_music),
++    Chat(Icons.Default.Chat, R.string.touch_icon_chat),
++    Alert(Icons.Default.Notifications, R.string.touch_icon_alert),
++    Home(Icons.Default.Home, R.string.touch_icon_home),
++    Mountain(Icons.Default.Terrain, R.string.touch_icon_mountain),
++    Leaf(Icons.Default.Eco, R.string.touch_icon_leaf),
++    Water(Icons.Default.Waves, R.string.touch_icon_water),
++    Ice(Icons.Default.AcUnit, R.string.touch_icon_ice),
++    Cloud(Icons.Default.Cloud, R.string.touch_icon_cloud),
++    Sun(Icons.Default.WbSunny, R.string.touch_icon_sun),
++    Timer(Icons.Default.Timer, R.string.touch_icon_timer),
++    Play(Icons.Default.PlayArrow, R.string.touch_icon_play),
++    Stop(Icons.Default.Stop, R.string.touch_icon_stop),
++    Next(Icons.Default.SkipNext, R.string.touch_icon_next),
++    Previous(Icons.Default.SkipPrevious, R.string.touch_icon_previous),
++    FastForward(Icons.Default.FastForward, R.string.touch_icon_fast_forward),
++    Rewind(Icons.Default.FastRewind, R.string.touch_icon_rewind),
++    Confirm(Icons.Default.Check, R.string.touch_icon_confirm),
++    Cancel(Icons.Default.Close, R.string.touch_icon_cancel),
++    Add(Icons.Default.Add, R.string.touch_icon_add),
++    Minus(Icons.Default.Remove, R.string.touch_icon_minus),
++    More(Icons.Default.MoreHoriz, R.string.touch_icon_more),
++    Smile(Icons.Default.Mood, R.string.touch_icon_smile),
++    Like(Icons.Default.ThumbUp, R.string.touch_icon_like),
++    Dislike(Icons.Default.ThumbDown, R.string.touch_icon_dislike),
++    Grab(Icons.Default.PanTool, R.string.touch_icon_grab),
++    Invite(Icons.Default.PersonAdd, R.string.touch_icon_invite),
++    Team(Icons.Default.Group, R.string.touch_icon_team),
++    Player(Icons.Default.Person, R.string.touch_icon_player),
++    World(Icons.Default.Public, R.string.touch_icon_world),
++    Quest(Icons.Default.Assignment, R.string.touch_icon_quest),
++    Journal(Icons.Default.Book, R.string.touch_icon_journal),
++    Codex(Icons.Default.MenuBook, R.string.touch_icon_codex),
++    Important(Icons.Default.PriorityHigh, R.string.touch_icon_important),
++    Energy(Icons.Default.BatteryFull, R.string.touch_icon_energy),
++    Power(Icons.Default.PowerSettingsNew, R.string.touch_icon_power),
++    Headset(Icons.Default.Headset, R.string.touch_icon_headset),
++    Gamepad(Icons.Default.Gamepad, R.string.touch_icon_gamepad),
++    Controller(Icons.Default.SportsEsports, R.string.touch_icon_controller),
++    Soccer(Icons.Default.SportsSoccer, R.string.touch_icon_soccer),
++    Basketball(Icons.Default.SportsBasketball, R.string.touch_icon_basketball),
++    Tennis(Icons.Default.SportsTennis, R.string.touch_icon_tennis),
++    Baseball(Icons.Default.SportsBaseball, R.string.touch_icon_baseball),
++    Golf(Icons.Default.SportsGolf, R.string.touch_icon_golf),
++    Hockey(Icons.Default.SportsHockey, R.string.touch_icon_hockey),
++    Football(Icons.Default.SportsFootball, R.string.touch_icon_football),
+ }
+ 
+ internal val LocalTouchButtonAppearances = staticCompositionLocalOf<Map<String, TouchButtonAppearance>> { emptyMap() }
+diff --git a/android/app/src/main/res/values-in/strings.xml b/android/app/src/main/res/values-in/strings.xml
+index a5e1899..ab10245 100644
+--- a/android/app/src/main/res/values-in/strings.xml
++++ b/android/app/src/main/res/values-in/strings.xml
+@@ -1117,6 +1117,127 @@
+     <string name="touch_icon_talisman">Jimat</string>
+     <string name="touch_icon_settings">Pengaturan</string>
+     <string name="touch_icon_pause">Jeda</string>
++    <string name="touch_icon_walk">Jalan</string>
++    <string name="touch_icon_bike">Sepeda</string>
++    <string name="touch_icon_stand">Berdiri</string>
++    <string name="touch_icon_pose">Pose</string>
++    <string name="touch_icon_strength">Kekuatan</string>
++    <string name="touch_icon_swim">Berenang</string>
++    <string name="touch_icon_row">Mendayung</string>
++    <string name="touch_icon_throw">Lempar</string>
++    <string name="touch_icon_punch">Pukul</string>
++    <string name="touch_icon_kick">Tendang</string>
++    <string name="touch_icon_helmet">Helm</string>
++    <string name="touch_icon_up">Atas</string>
++    <string name="touch_icon_down">Bawah</string>
++    <string name="touch_icon_left">Kiri</string>
++    <string name="touch_icon_right">Kanan</string>
++    <string name="touch_icon_forward">Maju</string>
++    <string name="touch_icon_backward">Mundur</string>
++    <string name="touch_icon_swap_vertical">Tukar vertikal</string>
++    <string name="touch_icon_swap">Tukar</string>
++    <string name="touch_icon_rotate_left">Putar kiri</string>
++    <string name="touch_icon_rotate_right">Putar kanan</string>
++    <string name="touch_icon_switch_weapon">Ganti senjata</string>
++    <string name="touch_icon_cycle">Putar ulang</string>
++    <string name="touch_icon_replay">Ulangi</string>
++    <string name="touch_icon_undo">Urungkan</string>
++    <string name="touch_icon_focus">Fokus</string>
++    <string name="touch_icon_lock_on">Kunci target</string>
++    <string name="touch_icon_target_focus">Fokus sasaran</string>
++    <string name="touch_icon_locate">Lokasi</string>
++    <string name="touch_icon_scan">Pindai</string>
++    <string name="touch_icon_scope">Teropong</string>
++    <string name="touch_icon_crosshair">Garis bidik</string>
++    <string name="touch_icon_target">Sasaran</string>
++    <string name="touch_icon_look">Lihat</string>
++    <string name="touch_icon_hide">Sembunyi</string>
++    <string name="touch_icon_observe">Amati</string>
++    <string name="touch_icon_search">Cari</string>
++    <string name="touch_icon_zoom_in">Perbesar</string>
++    <string name="touch_icon_zoom_out">Perkecil</string>
++    <string name="touch_icon_compass">Kompas</string>
++    <string name="touch_icon_navigate">Navigasi</string>
++    <string name="touch_icon_waypoint">Titik tujuan</string>
++    <string name="touch_icon_marker">Penanda</string>
++    <string name="touch_icon_fly">Terbang</string>
++    <string name="touch_icon_take_off">Lepas landas</string>
++    <string name="touch_icon_land">Mendarat</string>
++    <string name="touch_icon_boat">Perahu</string>
++    <string name="touch_icon_motorcycle">Motor</string>
++    <string name="touch_icon_truck">Truk</string>
++    <string name="touch_icon_speedometer">Spidometer</string>
++    <string name="touch_icon_hammer">Palu</string>
++    <string name="touch_icon_fire">Api</string>
++    <string name="touch_icon_flash">Kilat</string>
++    <string name="touch_icon_armor">Armor</string>
++    <string name="touch_icon_guard">Jaga</string>
++    <string name="touch_icon_block">Blok</string>
++    <string name="touch_icon_danger">Bahaya</string>
++    <string name="touch_icon_bandage">Perban</string>
++    <string name="touch_icon_medkit">Medkit</string>
++    <string name="touch_icon_pharmacy">Apotek</string>
++    <string name="touch_icon_special">Spesial</string>
++    <string name="touch_icon_star_outline">Bintang kosong</string>
++    <string name="touch_icon_trophy">Piala</string>
++    <string name="touch_icon_pet">Hewan</string>
++    <string name="touch_icon_dice">Dadu</string>
++    <string name="touch_icon_coin">Koin</string>
++    <string name="touch_icon_shop">Belanja</string>
++    <string name="touch_icon_store">Toko</string>
++    <string name="touch_icon_lock">Kunci</string>
++    <string name="touch_icon_unlock">Buka kunci</string>
++    <string name="touch_icon_fingerprint">Sidik jari</string>
++    <string name="touch_icon_record">Rekam</string>
++    <string name="touch_icon_mute">Bisukan</string>
++    <string name="touch_icon_volume_up">Naikkan suara</string>
++    <string name="touch_icon_volume_off">Matikan suara</string>
++    <string name="touch_icon_music">Musik</string>
++    <string name="touch_icon_chat">Obrolan</string>
++    <string name="touch_icon_alert">Peringatan</string>
++    <string name="touch_icon_home">Rumah</string>
++    <string name="touch_icon_mountain">Gunung</string>
++    <string name="touch_icon_leaf">Daun</string>
++    <string name="touch_icon_water">Air</string>
++    <string name="touch_icon_ice">Es</string>
++    <string name="touch_icon_cloud">Awan</string>
++    <string name="touch_icon_sun">Matahari</string>
++    <string name="touch_icon_timer">Penghitung waktu</string>
++    <string name="touch_icon_play">Putar</string>
++    <string name="touch_icon_stop">Berhenti</string>
++    <string name="touch_icon_next">Berikutnya</string>
++    <string name="touch_icon_previous">Sebelumnya</string>
++    <string name="touch_icon_fast_forward">Percepat</string>
++    <string name="touch_icon_rewind">Mundurkan</string>
++    <string name="touch_icon_confirm">Konfirmasi</string>
++    <string name="touch_icon_cancel">Batal</string>
++    <string name="touch_icon_add">Tambah</string>
++    <string name="touch_icon_minus">Kurang</string>
++    <string name="touch_icon_more">Lainnya</string>
++    <string name="touch_icon_smile">Senyum</string>
++    <string name="touch_icon_like">Suka</string>
++    <string name="touch_icon_dislike">Tidak suka</string>
++    <string name="touch_icon_grab">Genggam</string>
++    <string name="touch_icon_invite">Undang</string>
++    <string name="touch_icon_team">Tim</string>
++    <string name="touch_icon_player">Pemain</string>
++    <string name="touch_icon_world">Dunia</string>
++    <string name="touch_icon_quest">Misi</string>
++    <string name="touch_icon_journal">Jurnal</string>
++    <string name="touch_icon_codex">Kodeks</string>
++    <string name="touch_icon_important">Penting</string>
++    <string name="touch_icon_energy">Energi</string>
++    <string name="touch_icon_power">Daya</string>
++    <string name="touch_icon_headset">Headset</string>
++    <string name="touch_icon_gamepad">Gamepad</string>
++    <string name="touch_icon_controller">Kontroler</string>
++    <string name="touch_icon_soccer">Sepak bola</string>
++    <string name="touch_icon_basketball">Basket</string>
++    <string name="touch_icon_tennis">Tenis</string>
++    <string name="touch_icon_baseball">Bisbol</string>
++    <string name="touch_icon_golf">Golf</string>
++    <string name="touch_icon_hockey">Hoki</string>
++    <string name="touch_icon_football">Futbol</string>
+     <string name="touch_button_size">Ukuran tombol</string>
+     <string name="touch_button_size_value">Ukuran tombol: %1$d%%</string>
+     <string name="touch_button_size_hint">Mengubah ukuran tombol ini relatif terhadap pengaturan ukuran tata letak.</string>
+diff --git a/locales/en.json b/locales/en.json
+index c6060a1..d81cd9b 100644
+--- a/locales/en.json
++++ b/locales/en.json
+@@ -1059,6 +1059,127 @@
+     "touch_icon_talisman": "Talisman",
+     "touch_icon_settings": "Settings",
+     "touch_icon_pause": "Pause",
++    "touch_icon_walk": "Walk",
++    "touch_icon_bike": "Bike",
++    "touch_icon_stand": "Stand",
++    "touch_icon_pose": "Pose",
++    "touch_icon_strength": "Strength",
++    "touch_icon_swim": "Swim",
++    "touch_icon_row": "Row",
++    "touch_icon_throw": "Throw",
++    "touch_icon_punch": "Punch",
++    "touch_icon_kick": "Kick",
++    "touch_icon_helmet": "Helmet",
++    "touch_icon_up": "Up",
++    "touch_icon_down": "Down",
++    "touch_icon_left": "Left",
++    "touch_icon_right": "Right",
++    "touch_icon_forward": "Forward",
++    "touch_icon_backward": "Backward",
++    "touch_icon_swap_vertical": "Swap vertical",
++    "touch_icon_swap": "Swap",
++    "touch_icon_rotate_left": "Rotate left",
++    "touch_icon_rotate_right": "Rotate right",
++    "touch_icon_switch_weapon": "Switch weapon",
++    "touch_icon_cycle": "Cycle",
++    "touch_icon_replay": "Replay",
++    "touch_icon_undo": "Undo",
++    "touch_icon_focus": "Focus",
++    "touch_icon_lock_on": "Lock on",
++    "touch_icon_target_focus": "Target focus",
++    "touch_icon_locate": "Locate",
++    "touch_icon_scan": "Scan",
++    "touch_icon_scope": "Scope",
++    "touch_icon_crosshair": "Crosshair",
++    "touch_icon_target": "Target",
++    "touch_icon_look": "Look",
++    "touch_icon_hide": "Hide",
++    "touch_icon_observe": "Observe",
++    "touch_icon_search": "Search",
++    "touch_icon_zoom_in": "Zoom in",
++    "touch_icon_zoom_out": "Zoom out",
++    "touch_icon_compass": "Compass",
++    "touch_icon_navigate": "Navigate",
++    "touch_icon_waypoint": "Waypoint",
++    "touch_icon_marker": "Marker",
++    "touch_icon_fly": "Fly",
++    "touch_icon_take_off": "Take off",
++    "touch_icon_land": "Land",
++    "touch_icon_boat": "Boat",
++    "touch_icon_motorcycle": "Motorcycle",
++    "touch_icon_truck": "Truck",
++    "touch_icon_speedometer": "Speedometer",
++    "touch_icon_hammer": "Hammer",
++    "touch_icon_fire": "Fire",
++    "touch_icon_flash": "Flash",
++    "touch_icon_armor": "Armor",
++    "touch_icon_guard": "Guard",
++    "touch_icon_block": "Block",
++    "touch_icon_danger": "Danger",
++    "touch_icon_bandage": "Bandage",
++    "touch_icon_medkit": "Medkit",
++    "touch_icon_pharmacy": "Pharmacy",
++    "touch_icon_special": "Special",
++    "touch_icon_star_outline": "Star outline",
++    "touch_icon_trophy": "Trophy",
++    "touch_icon_pet": "Pet",
++    "touch_icon_dice": "Dice",
++    "touch_icon_coin": "Coin",
++    "touch_icon_shop": "Shop",
++    "touch_icon_store": "Store",
++    "touch_icon_lock": "Lock",
++    "touch_icon_unlock": "Unlock",
++    "touch_icon_fingerprint": "Fingerprint",
++    "touch_icon_record": "Record",
++    "touch_icon_mute": "Mute",
++    "touch_icon_volume_up": "Volume up",
++    "touch_icon_volume_off": "Volume off",
++    "touch_icon_music": "Music",
++    "touch_icon_chat": "Chat",
++    "touch_icon_alert": "Alert",
++    "touch_icon_home": "Home",
++    "touch_icon_mountain": "Mountain",
++    "touch_icon_leaf": "Leaf",
++    "touch_icon_water": "Water",
++    "touch_icon_ice": "Ice",
++    "touch_icon_cloud": "Cloud",
++    "touch_icon_sun": "Sun",
++    "touch_icon_timer": "Timer",
++    "touch_icon_play": "Play",
++    "touch_icon_stop": "Stop",
++    "touch_icon_next": "Next",
++    "touch_icon_previous": "Previous",
++    "touch_icon_fast_forward": "Fast forward",
++    "touch_icon_rewind": "Rewind",
++    "touch_icon_confirm": "Confirm",
++    "touch_icon_cancel": "Cancel",
++    "touch_icon_add": "Add",
++    "touch_icon_minus": "Minus",
++    "touch_icon_more": "More",
++    "touch_icon_smile": "Smile",
++    "touch_icon_like": "Like",
++    "touch_icon_dislike": "Dislike",
++    "touch_icon_grab": "Grab",
++    "touch_icon_invite": "Invite",
++    "touch_icon_team": "Team",
++    "touch_icon_player": "Player",
++    "touch_icon_world": "World",
++    "touch_icon_quest": "Quest",
++    "touch_icon_journal": "Journal",
++    "touch_icon_codex": "Codex",
++    "touch_icon_important": "Important",
++    "touch_icon_energy": "Energy",
++    "touch_icon_power": "Power",
++    "touch_icon_headset": "Headset",
++    "touch_icon_gamepad": "Gamepad",
++    "touch_icon_controller": "Controller",
++    "touch_icon_soccer": "Soccer",
++    "touch_icon_basketball": "Basketball",
++    "touch_icon_tennis": "Tennis",
++    "touch_icon_baseball": "Baseball",
++    "touch_icon_golf": "Golf",
++    "touch_icon_hockey": "Hockey",
++    "touch_icon_football": "Football",
+     "touch_button_size": "Button size",
+     "touch_button_size_value": "Button size: %1$d%%",
+     "touch_button_size_hint": "Scales this button relative to your layout size settings.",
