@@ -1,0 +1,345 @@
+From 5d7d506eb8e4018ff8d641395400ad67d33fa806 Mon Sep 17 00:00:00 2001
+From: OpenNOW mod <mod@example.com>
+Date: Thu, 10 Dec 2026 05:02:17 +0000
+Subject: [PATCH] FSR: never silently drop out, survive transient GL errors,
+ cheaper passes
+
+- Always apply FSR: EASU+RCAS for a real upscale (with hysteresis), RCAS-only straight from the
+  frame otherwise, instead of skipping whenever the screen is not larger than the stream
+- A transient GL error rebuilds the pipeline and retries; only repeated failures disable FSR
+- Drain stale GL errors before the first FSR frame so they are not blamed on FSR
+- Clear the EASU target before drawing so tiled GPUs skip loading its old contents
+- Log which FSR mode is active (and when it changes) in the diagnostics
+---
+ .../com/opencloudgaming/opennow/StreamFsr.kt  | 205 ++++++++++++++++--
+ .../opennow/StreamInteraction.kt              |  19 +-
+ 2 files changed, 203 insertions(+), 21 deletions(-)
+
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt
+index 9d48bad..7852c0a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt
+@@ -24,21 +24,36 @@ internal class StreamFsrPipeline {
+     private var easuOes: EasuProgram? = null
+     private var easuRgb: EasuProgram? = null
+     private var rcas: RcasProgram? = null
++    private var rcasDirectOes: RcasDirectProgram? = null
++    private var rcasDirectRgb: RcasDirectProgram? = null
+     private var framebuffer = 0
+     private var targetTexture = 0
+     private var targetWidth = 0
+     private var targetHeight = 0
+     private var checkedFrames = 0
+-
+-    /** Returns false when FSR does not apply (no upscale) so the caller can use its normal path. */
++    private var staleErrorsDrained = false
++    private var mode = MODE_NONE
++
++    /**
++     * Returns false only when the frame or viewport has no size yet. FSR never silently drops out
++     * because of how the stream and the screen compare: a big upscale gets EASU + RCAS, anything
++     * else gets RCAS alone straight from the frame (one cheap pass).
++     */
+     fun drawOes(
+         textureId: Int, texMatrix: FloatArray, frameWidth: Int, frameHeight: Int,
+         viewportX: Int, viewportY: Int, viewportWidth: Int, viewportHeight: Int, sharpness: Float,
+     ): Boolean {
+-        if (!shouldUpscale(frameWidth, frameHeight, viewportWidth, viewportHeight)) return false
+-        val program = easuOes ?: EasuProgram(EASU_OES_FRAGMENT_SHADER).also { easuOes = it }
+-        draw(program, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId, texMatrix, frameWidth, frameHeight,
+-            viewportX, viewportY, viewportWidth, viewportHeight, sharpness)
++        if (!hasSize(frameWidth, frameHeight, viewportWidth, viewportHeight)) return false
++        drainStaleErrors()
++        if (useEasu(frameWidth, frameHeight, viewportWidth, viewportHeight)) {
++            val program = easuOes ?: EasuProgram(EASU_OES_FRAGMENT_SHADER).also { easuOes = it }
++            draw(program, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId, texMatrix, frameWidth, frameHeight,
++                viewportX, viewportY, viewportWidth, viewportHeight, sharpness)
++        } else {
++            val program = rcasDirectOes ?: RcasDirectProgram(RCAS_DIRECT_OES_FRAGMENT_SHADER).also { rcasDirectOes = it }
++            drawDirect(program, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId, texMatrix,
++                viewportX, viewportY, viewportWidth, viewportHeight, sharpness)
++        }
+         return true
+     }
+ 
+@@ -46,16 +61,64 @@ internal class StreamFsrPipeline {
+         textureId: Int, texMatrix: FloatArray, frameWidth: Int, frameHeight: Int,
+         viewportX: Int, viewportY: Int, viewportWidth: Int, viewportHeight: Int, sharpness: Float,
+     ): Boolean {
+-        if (!shouldUpscale(frameWidth, frameHeight, viewportWidth, viewportHeight)) return false
+-        val program = easuRgb ?: EasuProgram(EASU_RGB_FRAGMENT_SHADER).also { easuRgb = it }
+-        draw(program, GLES20.GL_TEXTURE_2D, textureId, texMatrix, frameWidth, frameHeight,
+-            viewportX, viewportY, viewportWidth, viewportHeight, sharpness)
++        if (!hasSize(frameWidth, frameHeight, viewportWidth, viewportHeight)) return false
++        drainStaleErrors()
++        if (useEasu(frameWidth, frameHeight, viewportWidth, viewportHeight)) {
++            val program = easuRgb ?: EasuProgram(EASU_RGB_FRAGMENT_SHADER).also { easuRgb = it }
++            draw(program, GLES20.GL_TEXTURE_2D, textureId, texMatrix, frameWidth, frameHeight,
++                viewportX, viewportY, viewportWidth, viewportHeight, sharpness)
++        } else {
++            val program = rcasDirectRgb ?: RcasDirectProgram(RCAS_DIRECT_RGB_FRAGMENT_SHADER).also { rcasDirectRgb = it }
++            drawDirect(program, GLES20.GL_TEXTURE_2D, textureId, texMatrix,
++                viewportX, viewportY, viewportWidth, viewportHeight, sharpness)
++        }
+         return true
+     }
+ 
+-    private fun shouldUpscale(frameWidth: Int, frameHeight: Int, viewportWidth: Int, viewportHeight: Int): Boolean =
+-        frameWidth > 0 && frameHeight > 0 && viewportWidth > 0 && viewportHeight > 0 &&
+-            viewportWidth.toLong() * viewportHeight > frameWidth.toLong() * frameHeight
++    private fun hasSize(frameWidth: Int, frameHeight: Int, viewportWidth: Int, viewportHeight: Int): Boolean =
++        frameWidth > 0 && frameHeight > 0 && viewportWidth > 0 && viewportHeight > 0
++
++    /**
++     * EASU only pays off for a real upscale. The thresholds differ so a stream that hovers around
++     * the limit (adaptive resolution, layout rounding) does not flip between the two modes.
++     */
++    private fun useEasu(frameWidth: Int, frameHeight: Int, viewportWidth: Int, viewportHeight: Int): Boolean {
++        val ratio = viewportWidth.toDouble() * viewportHeight / (frameWidth.toDouble() * frameHeight)
++        val easu = if (mode == MODE_EASU) ratio >= EASU_KEEP_PIXEL_RATIO else ratio >= EASU_START_PIXEL_RATIO
++        val next = if (easu) MODE_EASU else MODE_RCAS
++        if (next != mode) {
++            mode = next
++            NativeInputDiagnostics.add(
++                "FSR ${if (easu) "EASU+RCAS" else "RCAS only"} frame=${frameWidth}x$frameHeight view=${viewportWidth}x$viewportHeight",
++            )
++        }
++        return easu
++    }
++
++    /** Errors left by earlier GL work on this thread must not be blamed on FSR. */
++    private fun drainStaleErrors() {
++        if (staleErrorsDrained) return
++        staleErrorsDrained = true
++        var guard = 0
++        while (guard < 16 && GLES20.glGetError() != GLES20.GL_NO_ERROR) guard++
++    }
++
++    private fun verifyFirstFrames() {
++        // glGetError can stall the GPU pipeline on some drivers: verify only the first frames.
++        if (checkedFrames < 8) {
++            checkedFrames++
++            GlUtil.checkNoGLES2Error("StreamFsrPipeline.draw")
++        }
++    }
++
++    private fun drawDirect(
++        program: RcasDirectProgram, textureTarget: Int, textureId: Int, texMatrix: FloatArray,
++        viewportX: Int, viewportY: Int, viewportWidth: Int, viewportHeight: Int, sharpness: Float,
++    ) {
++        GLES20.glViewport(viewportX, viewportY, viewportWidth, viewportHeight)
++        program.draw(textureTarget, textureId, texMatrix, viewportWidth, viewportHeight, sharpness, vertexBuffer, textureBuffer)
++        verifyFirstFrames()
++    }
+ 
+     private fun draw(
+         easu: EasuProgram, textureTarget: Int, textureId: Int, texMatrix: FloatArray,
+@@ -68,6 +131,9 @@ internal class StreamFsrPipeline {
+             // Pass 1: EASU into the offscreen texture.
+             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer)
+             GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
++            // Every pixel is overwritten: clearing tells tiled GPUs not to load the old contents.
++            GLES20.glClearColor(0f, 0f, 0f, 1f)
++            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+             easu.draw(textureTarget, textureId, texMatrix, frameWidth, frameHeight, vertexBuffer, textureBuffer)
+         } finally {
+             // WebRTC's EglRenderer always presents from the default framebuffer.
+@@ -76,11 +142,7 @@ internal class StreamFsrPipeline {
+         // Pass 2: RCAS to the screen.
+         GLES20.glViewport(viewportX, viewportY, viewportWidth, viewportHeight)
+         pass2.draw(targetTexture, viewportWidth, viewportHeight, sharpness, vertexBuffer, textureBuffer)
+-        // glGetError can stall the GPU pipeline on some drivers: verify only the first frames.
+-        if (checkedFrames < 8) {
+-            checkedFrames++
+-            GlUtil.checkNoGLES2Error("StreamFsrPipeline.draw")
+-        }
++        verifyFirstFrames()
+     }
+ 
+     private fun ensureTarget(width: Int, height: Int) {
+@@ -115,9 +177,13 @@ internal class StreamFsrPipeline {
+         easuOes?.release()
+         easuRgb?.release()
+         rcas?.release()
++        rcasDirectOes?.release()
++        rcasDirectRgb?.release()
+         easuOes = null
+         easuRgb = null
+         rcas = null
++        rcasDirectOes = null
++        rcasDirectRgb = null
+         if (framebuffer != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
+         if (targetTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(targetTexture), 0)
+         framebuffer = 0
+@@ -125,6 +191,8 @@ internal class StreamFsrPipeline {
+         targetWidth = 0
+         targetHeight = 0
+         checkedFrames = 0
++        staleErrorsDrained = false
++        mode = MODE_NONE
+     }
+ 
+     private class EasuProgram(fragmentShader: String) {
+@@ -200,7 +268,58 @@ internal class StreamFsrPipeline {
+         fun release() = shader.release()
+     }
+ 
++    /** RCAS straight from the decoded frame, sampled at output resolution (no offscreen pass). */
++    private class RcasDirectProgram(fragmentShader: String) {
++        private val shader = GlShader(VERTEX_SHADER, fragmentShader)
++        private val uvToTexLocation = shader.getUniformLocation("uv_to_tex")
++        private val texOffsetLocation = shader.getUniformLocation("tex_off")
++        private val texelLocation = shader.getUniformLocation("texel")
++        private val strengthLocation = shader.getUniformLocation("con")
++        private val uvToTex = FloatArray(4)
++        private val positionLocation = shader.getAttribLocation("in_pos")
++        private val coordinateLocation = shader.getAttribLocation("in_tc")
++
++        init {
++            shader.useProgram()
++            GLES20.glUniform1i(shader.getUniformLocation("tex"), 0)
++        }
++
++        fun draw(
++            textureTarget: Int, textureId: Int, texMatrix: FloatArray, width: Int, height: Int, sharpnessStops: Float,
++            vertexBuffer: FloatBuffer, textureBuffer: FloatBuffer,
++        ) {
++            shader.useProgram()
++            GLES20.glEnableVertexAttribArray(positionLocation)
++            GLES20.glVertexAttribPointer(positionLocation, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
++            GLES20.glEnableVertexAttribArray(coordinateLocation)
++            GLES20.glVertexAttribPointer(coordinateLocation, 2, GLES20.GL_FLOAT, false, 0, textureBuffer)
++            // Column-major: x' = m0*u + m4*v + m12, y' = m1*u + m5*v + m13.
++            uvToTex[0] = texMatrix[0]
++            uvToTex[1] = texMatrix[1]
++            uvToTex[2] = texMatrix[4]
++            uvToTex[3] = texMatrix[5]
++            GLES20.glUniformMatrix2fv(uvToTexLocation, 1, false, uvToTex, 0)
++            GLES20.glUniform2f(texOffsetLocation, texMatrix[12], texMatrix[13])
++            GLES20.glUniform2f(texelLocation, 1f / width, 1f / height)
++            GLES20.glUniform1f(strengthLocation, 2f.pow(-sharpnessStops.coerceIn(0f, 2f)))
++            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
++            GLES20.glBindTexture(textureTarget, textureId)
++            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
++            GLES20.glBindTexture(textureTarget, 0)
++        }
++
++        fun release() = shader.release()
++    }
++
+     internal companion object {
++        private const val MODE_NONE = -1
++        private const val MODE_RCAS = 0
++        private const val MODE_EASU = 1
++
++        /** Pixel-count ratio (screen / frame) from which EASU is used, and below which it is dropped again. */
++        private const val EASU_START_PIXEL_RATIO = 1.3
++        private const val EASU_KEEP_PIXEL_RATIO = 1.2
++
+         /** AMD's recommended RCAS default, in stops. */
+         const val DEFAULT_RCAS_SHARPNESS_STOPS = 0.2f
+ 
+@@ -399,5 +518,55 @@ internal class StreamFsrPipeline {
+               gl_FragColor = vec4(clamp(pix, 0.0, 1.0), 1.0);
+             }
+         """
++
++        private const val RCAS_DIRECT_BODY = """
++            uniform mat2 uv_to_tex;
++            uniform vec2 tex_off;
++            uniform vec2 texel;
++            uniform float con;
++            varying vec2 uv;
++
++            vec3 tap(vec2 p) {
++              vec2 q = clamp(p, 0.5 * texel, 1.0 - 0.5 * texel);
++              return sampleSrc(uv_to_tex * q + tex_off);
++            }
++
++            void main() {
++              //    b
++              //  d e f
++              //    h
++              vec3 b = tap(uv + vec2(0.0, -texel.y));
++              vec3 d = tap(uv + vec2(-texel.x, 0.0));
++              vec3 e = tap(uv);
++              vec3 f = tap(uv + vec2(texel.x, 0.0));
++              vec3 h = tap(uv + vec2(0.0, texel.y));
++
++              vec3 mn4 = min(min(b, d), min(f, h));
++              vec3 mx4 = max(max(b, d), max(f, h));
++              vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1.0 / 1024.0));
++              vec3 hitMax = (vec3(1.0) - mx4) / min(4.0 * mn4 - vec3(4.0), vec3(-1.0 / 1024.0));
++              vec3 lobeRGB = max(-hitMin, hitMax);
++              float lobe = max(-0.1875, min(max(max(lobeRGB.r, lobeRGB.g), lobeRGB.b), 0.0)) * con;
++              float rcpL = 1.0 / (4.0 * lobe + 1.0);
++              vec3 pix = (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcpL;
++              gl_FragColor = vec4(clamp(pix, 0.0, 1.0), 1.0);
++            }
++        """
++
++        private const val RCAS_DIRECT_OES_FRAGMENT_SHADER = """
++            #extension GL_OES_EGL_image_external : require
++        """ + EASU_PRECISION + """
++            uniform samplerExternalOES tex;
++            vec3 sampleSrc(vec2 pos) {
++              return texture2D(tex, pos).rgb;
++            }
++        """ + RCAS_DIRECT_BODY
++
++        private const val RCAS_DIRECT_RGB_FRAGMENT_SHADER = EASU_PRECISION + """
++            uniform sampler2D tex;
++            vec3 sampleSrc(vec2 pos) {
++              return texture2D(tex, pos).rgb;
++            }
++        """ + RCAS_DIRECT_BODY
+     }
+ }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt
+index 361ac56..7c0a3e3 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt
+@@ -18,6 +18,8 @@ internal fun streamSharpnessShaderStrength(enabled: Boolean, amount: Float): Flo
+     if (enabled) amount.coerceIn(0f, 1f) * STREAM_SHARPNESS_MAX_SHADER_STRENGTH else 0f
+ 
+ private const val STREAM_SHARPNESS_MAX_SHADER_STRENGTH = 0.28f
++private const val FSR_MAX_FAILURES = 3
++private const val FSR_RETRY_DELAY_NANOS = 1_000_000_000L
+ 
+ internal class StreamSharpnessGlDrawer : RendererCommon.GlDrawer {
+     @Volatile
+@@ -31,17 +33,28 @@ internal class StreamSharpnessGlDrawer : RendererCommon.GlDrawer {
+     var fsrEnabled: Boolean = false
+     private var fsr: StreamFsrPipeline? = null
+     private var fsrFailed = false
++    private var fsrFailures = 0
++    private var fsrRetryAtNanos = 0L
+ 
+     private inline fun tryFsr(draw: (StreamFsrPipeline) -> Boolean): Boolean {
+         if (!fsrEnabled || fsrFailed) return false
++        if (fsrRetryAtNanos != 0L && System.nanoTime() < fsrRetryAtNanos) return false
+         return try {
+             draw(fsr ?: StreamFsrPipeline().also { fsr = it })
+         } catch (error: RuntimeException) {
+-            // A driver that rejects the shader or framebuffer keeps the plain path for the session.
+-            fsrFailed = true
+-            NativeInputDiagnostics.add("FSR disabled after GL error: ${error.message}")
++            // One bad frame (a transient GL error) must not turn FSR off for the whole session:
++            // rebuild the pipeline and retry shortly. Only a repeating failure, such as a driver
++            // that rejects the shader or framebuffer, keeps the plain path.
++            fsrFailures++
++            NativeInputDiagnostics.add("FSR GL error #$fsrFailures: ${error.message}")
+             runCatching { fsr?.release() }
+             fsr = null
++            if (fsrFailures >= FSR_MAX_FAILURES) {
++                fsrFailed = true
++                NativeInputDiagnostics.add("FSR disabled for this session after repeated GL errors")
++            } else {
++                fsrRetryAtNanos = System.nanoTime() + FSR_RETRY_DELAY_NANOS
++            }
+             false
+         }
+     }
+-- 
+2.43.0
+
