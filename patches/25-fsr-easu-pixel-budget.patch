@@ -1,0 +1,90 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt
+index 7852c0a..7ac73ad 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt
+@@ -30,6 +30,7 @@ internal class StreamFsrPipeline {
+     private var targetTexture = 0
+     private var targetWidth = 0
+     private var targetHeight = 0
++    private var targetLinear = false
+     private var checkedFrames = 0
+     private var staleErrorsDrained = false
+     private var mode = MODE_NONE
+@@ -125,12 +126,19 @@ internal class StreamFsrPipeline {
+         frameWidth: Int, frameHeight: Int,
+         viewportX: Int, viewportY: Int, viewportWidth: Int, viewportHeight: Int, sharpness: Float,
+     ) {
+-        ensureTarget(viewportWidth, viewportHeight)
++        // EASU (12 taps per pixel) is the expensive pass and its cost grows with the screen's pixel
++        // count, so on large screens it runs at a capped size. RCAS then reads that texture with
++        // bilinear filtering and writes the full-resolution result.
++        val pixels = viewportWidth.toLong() * viewportHeight
++        val scale = if (pixels > EASU_MAX_PIXELS) Math.sqrt(EASU_MAX_PIXELS.toDouble() / pixels) else 1.0
++        val easuWidth = if (scale < 1.0) maxOf(1, Math.round(viewportWidth * scale).toInt()) else viewportWidth
++        val easuHeight = if (scale < 1.0) maxOf(1, Math.round(viewportHeight * scale).toInt()) else viewportHeight
++        ensureTarget(easuWidth, easuHeight, linear = scale < 1.0)
+         val pass2 = rcas ?: RcasProgram().also { rcas = it }
+         try {
+             // Pass 1: EASU into the offscreen texture.
+             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer)
+-            GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
++            GLES20.glViewport(0, 0, easuWidth, easuHeight)
+             // Every pixel is overwritten: clearing tells tiled GPUs not to load the old contents.
+             GLES20.glClearColor(0f, 0f, 0f, 1f)
+             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+@@ -141,20 +149,21 @@ internal class StreamFsrPipeline {
+         }
+         // Pass 2: RCAS to the screen.
+         GLES20.glViewport(viewportX, viewportY, viewportWidth, viewportHeight)
+-        pass2.draw(targetTexture, viewportWidth, viewportHeight, sharpness, vertexBuffer, textureBuffer)
++        pass2.draw(targetTexture, easuWidth, easuHeight, sharpness, vertexBuffer, textureBuffer)
+         verifyFirstFrames()
+     }
+ 
+-    private fun ensureTarget(width: Int, height: Int) {
+-        if (framebuffer != 0 && targetWidth == width && targetHeight == height) return
++    private fun ensureTarget(width: Int, height: Int, linear: Boolean) {
++        if (framebuffer != 0 && targetWidth == width && targetHeight == height && targetLinear == linear) return
+         val ids = IntArray(1)
+         if (targetTexture == 0) {
+             GLES20.glGenTextures(1, ids, 0)
+             targetTexture = ids[0]
+         }
+         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, targetTexture)
+-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
++        val filter = if (linear) GLES20.GL_LINEAR else GLES20.GL_NEAREST
++        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, filter)
++        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, filter)
+         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+@@ -171,6 +180,7 @@ internal class StreamFsrPipeline {
+         check(status == GLES20.GL_FRAMEBUFFER_COMPLETE) { "FSR framebuffer incomplete: 0x${status.toString(16)}" }
+         targetWidth = width
+         targetHeight = height
++        targetLinear = linear
+     }
+ 
+     fun release() {
+@@ -190,6 +200,7 @@ internal class StreamFsrPipeline {
+         targetTexture = 0
+         targetWidth = 0
+         targetHeight = 0
++        targetLinear = false
+         checkedFrames = 0
+         staleErrorsDrained = false
+         mode = MODE_NONE
+@@ -312,6 +323,12 @@ internal class StreamFsrPipeline {
+     }
+ 
+     internal companion object {
++        /**
++         * Pixel budget for the EASU pass (about the load of a 1640x720 panel, which runs EASU fine on
++         * Helio G81 / Snapdragon 695). Larger screens render EASU smaller and RCAS scales it up.
++         */
++        private const val EASU_MAX_PIXELS = 1_300_000L
++
+         private const val MODE_NONE = -1
+         private const val MODE_RCAS = 0
+         private const val MODE_EASU = 1
