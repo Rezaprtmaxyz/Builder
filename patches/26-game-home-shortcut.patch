@@ -1,0 +1,327 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/GameShortcuts.kt b/android/app/src/main/java/com/opencloudgaming/opennow/GameShortcuts.kt
+new file mode 100644
+index 0000000..42dba91
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/GameShortcuts.kt
+@@ -0,0 +1,161 @@
++package com.opencloudgaming.opennow
++
++import android.content.Context
++import android.content.Intent
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.graphics.RectF
++import android.graphics.Typeface
++import androidx.core.content.pm.ShortcutInfoCompat
++import androidx.core.content.pm.ShortcutManagerCompat
++import androidx.core.graphics.drawable.IconCompat
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++import java.net.HttpURLConnection
++import java.net.URL
++import kotlin.math.hypot
++import kotlin.math.max
++import kotlin.math.roundToInt
++
++/**
++ * Pinned home-screen shortcuts that start a game directly, skipping the hub and catalog.
++ *
++ * The shortcut opens [MainActivity] with the `id` / `title` extras the external-launch handler
++ * already understands. OpenNowViewModel.launchGameFromShortcut then waits for sign-in and starts
++ * the session without any store, server or battery prompt, so only the queue is left to wait for.
++ */
++internal object GameShortcuts {
++    const val ACTION_LAUNCH_GAME = "com.opencloudgaming.opennow.action.LAUNCH_GAME"
++    const val EXTRA_VARIANT_ID = "shortcutVariantId"
++
++    /** The adaptive icon canvas: 108dp at 4x. */
++    private const val ICON_SIZE_PX = 432
++
++    /**
++     * Diameter of the circle every launcher mask is guaranteed to show (72dp of 108dp, with a hair
++     * of margin). The whole cover is fitted so its corners stay inside it, so nothing is cut off.
++     */
++    private const val SAFE_DIAMETER_PX = 284f
++    private const val BLUR_DIVISOR = 28f
++
++    fun isSupported(context: Context): Boolean =
++        ShortcutManagerCompat.isRequestPinShortcutSupported(context)
++
++    fun launchIntent(context: Context, game: GameInfo): Intent =
++        Intent(context, MainActivity::class.java).apply {
++            action = ACTION_LAUNCH_GAME
++            putExtra("id", game.launchAppId?.takeIf { it.isNotBlank() } ?: game.id)
++            putExtra("title", game.title)
++            game.variants.getOrNull(game.selectedVariantIndex)?.id?.let { putExtra(EXTRA_VARIANT_ID, it) }
++            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
++        }
++
++    /**
++     * Asks the launcher to pin a shortcut for [game]. Android shows its own confirmation dialog.
++     * Returns false when pinning is unsupported or the request could not be made.
++     */
++    suspend fun requestPin(context: Context, game: GameInfo): Boolean {
++        val app = context.applicationContext
++        if (!isSupported(app)) return false
++        val cover = withContext(Dispatchers.IO) { loadCover(game) }
++        val icon = cover?.let { fullCoverIcon(it) } ?: placeholderIcon(game.title)
++        val title = game.title.ifBlank { "Game" }
++        val info = ShortcutInfoCompat.Builder(app, "game-${game.launchAppId?.takeIf { it.isNotBlank() } ?: game.id}")
++            .setShortLabel(title)
++            .setLongLabel(title)
++            .setIcon(IconCompat.createWithAdaptiveBitmap(icon))
++            .setIntent(launchIntent(app, game))
++            .build()
++        return ShortcutManagerCompat.requestPinShortcut(app, info, null)
++    }
++
++    private fun loadCover(game: GameInfo): Bitmap? {
++        val candidates = listOfNotNull(
++            catalogCardImageUrl(game, tvProfile = false, requestWidth = 512),
++            game.tvCardImageUrl?.takeIf { it.isNotBlank() },
++            game.tvBannerUrl?.takeIf { it.isNotBlank() },
++        ).filter { it.startsWith("http://") || it.startsWith("https://") }
++        for (url in candidates) {
++            val decoded = runCatching {
++                val connection = (URL(url).openConnection() as HttpURLConnection).apply {
++                    connectTimeout = 8_000
++                    readTimeout = 8_000
++                }
++                try {
++                    connection.inputStream.use { BitmapFactory.decodeStream(it) }
++                } finally {
++                    connection.disconnect()
++                }
++            }.getOrNull()
++            if (decoded != null) return decoded
++        }
++        return null
++    }
++
++    /**
++     * Draws the whole cover, uncropped, over a blurred and dimmed copy of itself. The cover is sized
++     * so its diagonal fits the safe circle, so circle, squircle and square masks all show every edge.
++     */
++    private fun fullCoverIcon(cover: Bitmap): Bitmap {
++        val size = ICON_SIZE_PX
++        val output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
++        val canvas = Canvas(output)
++        val coverWidth = cover.width.toFloat()
++        val coverHeight = cover.height.toFloat()
++
++        val fill = max(size / coverWidth, size / coverHeight)
++        val tiny = Bitmap.createScaledBitmap(
++            cover,
++            max(2, (coverWidth * fill / BLUR_DIVISOR).roundToInt()),
++            max(2, (coverHeight * fill / BLUR_DIVISOR).roundToInt()),
++            true,
++        )
++        val backdropWidth = coverWidth * fill
++        val backdropHeight = coverHeight * fill
++        canvas.drawBitmap(
++            tiny,
++            null,
++            RectF(
++                (size - backdropWidth) / 2f,
++                (size - backdropHeight) / 2f,
++                (size + backdropWidth) / 2f,
++                (size + backdropHeight) / 2f,
++            ),
++            Paint(Paint.FILTER_BITMAP_FLAG),
++        )
++        canvas.drawColor(0x73000000)
++
++        val fit = SAFE_DIAMETER_PX / hypot(coverWidth, coverHeight)
++        val drawWidth = coverWidth * fit
++        val drawHeight = coverHeight * fit
++        canvas.drawBitmap(
++            cover,
++            null,
++            RectF(
++                (size - drawWidth) / 2f,
++                (size - drawHeight) / 2f,
++                (size + drawWidth) / 2f,
++                (size + drawHeight) / 2f,
++            ),
++            Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG),
++        )
++        return output
++    }
++
++    private fun placeholderIcon(title: String): Bitmap {
++        val bitmap = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
++        val canvas = Canvas(bitmap)
++        canvas.drawColor(0xFF0B0D12.toInt())
++        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            color = 0xFFF4F7FC.toInt()
++            textSize = ICON_SIZE_PX * 0.3f
++            typeface = Typeface.DEFAULT_BOLD
++            textAlign = Paint.Align.CENTER
++        }
++        val letter = title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "G"
++        canvas.drawText(letter, ICON_SIZE_PX / 2f, ICON_SIZE_PX / 2f - (paint.descent() + paint.ascent()) / 2f, paint)
++        return bitmap
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt
+index 247c472..529bc3b 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/MainActivity.kt
+@@ -101,7 +101,11 @@ class MainActivity : ComponentActivity() {
+         defaultRequestedOrientation = requestedOrientation
+         volumeControlStream = AudioManager.STREAM_MUSIC
+         val openNowApplication = application as OpenNowApplication
+-        pendingExternalLaunchIntent = intent
++        // A recreated activity (rotation, theme change) still holds the shortcut intent that
++        // started it. Replaying it would relaunch the game, so only handle it on a fresh start.
++        pendingExternalLaunchIntent = intent.takeUnless {
++            savedInstanceState != null && it.action == GameShortcuts.ACTION_LAUNCH_GAME
++        }
+         setContent {
+             var ready by remember { mutableStateOf(false) }
+             LaunchedEffect(openNowApplication) {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowViewModel.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowViewModel.kt
+index e22b962..b504d81 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowViewModel.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowViewModel.kt
+@@ -4563,6 +4563,10 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
+         }
+         val id = extractExternalLaunchId(intent)
+         if (id.isNullOrBlank()) return
++        if (intent.action == GameShortcuts.ACTION_LAUNCH_GAME) {
++            launchGameFromShortcut(intent, id)
++            return
++        }
+         val allGames = state.value.games + state.value.libraryGames
+         val game = allGames.firstOrNull { game ->
+             game.id == id || game.uuid == id || game.launchAppId == id || game.variants.any { it.id == id }
+@@ -4587,6 +4591,48 @@ class OpenNowViewModel(application: Application) : AndroidViewModel(application)
+         play(game, streamSettingsOverride = sessionSettings)
+     }
+ 
++    /**
++     * Home-screen shortcut launch: after a cold start, wait for sign-in and briefly for the catalogue,
++     * then start the session with no store, server or battery prompt. Only the queue is left to wait for.
++     */
++    private fun launchGameFromShortcut(intent: Intent, id: String) {
++        viewModelScope.launch {
++            val signedIn = withTimeoutOrNull(SHORTCUT_SIGN_IN_TIMEOUT_MS) {
++                while (state.value.authSession == null) delay(250)
++                true
++            }
++            if (signedIn != true) {
++                recordDebugEvent("launch", "Shortcut launch skipped without an auth session id=$id")
++                return@launch
++            }
++            withTimeoutOrNull(SHORTCUT_CATALOG_TIMEOUT_MS) {
++                while (findGameForExternalLaunch(id) == null) delay(250)
++            }
++            val found = findGameForExternalLaunch(id) ?: GameInfo(
++                id = id,
++                uuid = id,
++                launchAppId = id.takeIf { it.all(Char::isDigit) },
++                title = intent.getStringExtra("title") ?: "Game $id",
++                selectedVariantIndex = 0,
++                variants = listOf(GameVariant(id = id, store = "Unknown")),
++            )
++            val game = intent.getStringExtra(GameShortcuts.EXTRA_VARIANT_ID)
++                ?.let { variantId -> found.withSelectedVariant(variantId) }
++                ?: found
++            play(
++                game,
++                skipPrintedWaste = true,
++                skipStoreChoice = true,
++                skipBatteryOptimizationPrompt = true,
++            )
++        }
++    }
++
++    private fun findGameForExternalLaunch(id: String): GameInfo? =
++        (state.value.games + state.value.libraryGames).firstOrNull { game ->
++            game.id == id || game.uuid == id || game.launchAppId == id || game.variants.any { it.id == id }
++        }
++
+     private fun extractExternalLaunchId(intent: Intent): String? {
+         val uri = intent.data
+         return externalLaunchIdFromParts(
+@@ -5984,3 +6030,6 @@ private fun StreamingFeatures.debugSummary(): String =
+ 
+ private fun Double?.diagnosticMetric(): String =
+     this?.takeIf(Double::isFinite)?.let { (kotlin.math.round(it * 10.0) / 10.0).toString() } ?: "unknown"
++
++private const val SHORTCUT_SIGN_IN_TIMEOUT_MS = 45_000L
++private const val SHORTCUT_CATALOG_TIMEOUT_MS = 8_000L
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
+index c377a87..32cc5a8 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
+@@ -1,6 +1,7 @@
+ package com.opencloudgaming.opennow
+ 
+ import android.content.Intent
++import android.widget.Toast
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.border
+ import androidx.compose.foundation.clickable
+@@ -11,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.foundation.verticalScroll
+ import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.AddToHomeScreen
+ import androidx.compose.material.icons.filled.Favorite
+ import androidx.compose.material.icons.filled.Share
+ import androidx.compose.material.icons.filled.SportsEsports
+@@ -27,6 +29,7 @@ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.testTag
+ import androidx.compose.ui.res.stringResource
++import kotlinx.coroutines.launch
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.text.style.TextDecoration
+ import androidx.compose.ui.text.style.TextOverflow
+@@ -58,6 +61,7 @@ internal fun SpaceGameHubWide(
+     onDismiss: () -> Unit,
+ ) {
+     val context = LocalContext.current
++    val shortcutScope = rememberCoroutineScope()
+     val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
+     var tab by remember(game.id) { mutableStateOf(HubTab.Overview) }
+     val tabs = remember(screenshots) {
+@@ -127,6 +131,13 @@ internal fun SpaceGameHubWide(
+                         context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                     }
+                 }
++                SpaceIconButton(Icons.Filled.AddToHomeScreen, stringResource(R.string.game_shortcut_add),
++                    Modifier.testTag("space-hub-shortcut"), size = 52.dp) {
++                    shortcutScope.launch {
++                        val requested = runCatching { GameShortcuts.requestPin(context, game) }.getOrDefault(false)
++                        if (!requested) Toast.makeText(context, R.string.game_shortcut_unsupported, Toast.LENGTH_LONG).show()
++                    }
++                }
+                 if (connectedTvName != null) {
+                     SpaceControl(stringResource(R.string.action_play_on_tv, connectedTvName), minHeight = 52.dp,
+                         onClick = { launch(GameDetailsLaunchAction.PlayOnTv) })
+diff --git a/android/app/src/main/res/values-in/game_shortcut_strings.xml b/android/app/src/main/res/values-in/game_shortcut_strings.xml
+new file mode 100644
+index 0000000..faf0c31
+--- /dev/null
++++ b/android/app/src/main/res/values-in/game_shortcut_strings.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="game_shortcut_add">Tambahkan ke layar utama</string>
++    <string name="game_shortcut_unsupported">Launcher ini tidak mendukung shortcut layar utama.</string>
++</resources>
+diff --git a/android/app/src/main/res/values/game_shortcut_strings.xml b/android/app/src/main/res/values/game_shortcut_strings.xml
+new file mode 100644
+index 0000000..c481be3
+--- /dev/null
++++ b/android/app/src/main/res/values/game_shortcut_strings.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="game_shortcut_add">Add to home screen</string>
++    <string name="game_shortcut_unsupported">This launcher can\'t add home screen shortcuts.</string>
++</resources>
