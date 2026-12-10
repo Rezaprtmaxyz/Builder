@@ -1,0 +1,78 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt
+index 45e476e..9d48bad 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamFsr.kt
+@@ -28,6 +28,7 @@ internal class StreamFsrPipeline {
+     private var targetTexture = 0
+     private var targetWidth = 0
+     private var targetHeight = 0
++    private var checkedFrames = 0
+ 
+     /** Returns false when FSR does not apply (no upscale) so the caller can use its normal path. */
+     fun drawOes(
+@@ -75,7 +76,11 @@ internal class StreamFsrPipeline {
+         // Pass 2: RCAS to the screen.
+         GLES20.glViewport(viewportX, viewportY, viewportWidth, viewportHeight)
+         pass2.draw(targetTexture, viewportWidth, viewportHeight, sharpness, vertexBuffer, textureBuffer)
+-        GlUtil.checkNoGLES2Error("StreamFsrPipeline.draw")
++        // glGetError can stall the GPU pipeline on some drivers: verify only the first frames.
++        if (checkedFrames < 8) {
++            checkedFrames++
++            GlUtil.checkNoGLES2Error("StreamFsrPipeline.draw")
++        }
+     }
+ 
+     private fun ensureTarget(width: Int, height: Int) {
+@@ -119,12 +124,15 @@ internal class StreamFsrPipeline {
+         targetTexture = 0
+         targetWidth = 0
+         targetHeight = 0
++        checkedFrames = 0
+     }
+ 
+     private class EasuProgram(fragmentShader: String) {
+         private val shader = GlShader(VERTEX_SHADER, fragmentShader)
+-        private val texMatrixLocation = shader.getUniformLocation("tex_mat")
++        private val pixToTexLocation = shader.getUniformLocation("pix_to_tex")
++        private val texOffsetLocation = shader.getUniformLocation("tex_off")
+         private val frameSizeLocation = shader.getUniformLocation("frame_size")
++        private val pixToTex = FloatArray(4)
+         private val positionLocation = shader.getAttribLocation("in_pos")
+         private val coordinateLocation = shader.getAttribLocation("in_tc")
+ 
+@@ -142,7 +150,13 @@ internal class StreamFsrPipeline {
+             GLES20.glVertexAttribPointer(positionLocation, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
+             GLES20.glEnableVertexAttribArray(coordinateLocation)
+             GLES20.glVertexAttribPointer(coordinateLocation, 2, GLES20.GL_FLOAT, false, 0, textureBuffer)
+-            GLES20.glUniformMatrix4fv(texMatrixLocation, 1, false, texMatrix, 0)
++            // Column-major: x' = m0*sx + m4*sy + m12, y' = m1*sx + m5*sy + m13, with s = (pixel + .5) / frame.
++            pixToTex[0] = texMatrix[0] / frameWidth
++            pixToTex[1] = texMatrix[1] / frameWidth
++            pixToTex[2] = texMatrix[4] / frameHeight
++            pixToTex[3] = texMatrix[5] / frameHeight
++            GLES20.glUniformMatrix2fv(pixToTexLocation, 1, false, pixToTex, 0)
++            GLES20.glUniform2f(texOffsetLocation, texMatrix[12], texMatrix[13])
+             GLES20.glUniform2f(frameSizeLocation, frameWidth.toFloat(), frameHeight.toFloat())
+             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+             GLES20.glBindTexture(textureTarget, textureId)
+@@ -204,14 +218,16 @@ internal class StreamFsrPipeline {
+         // addressed in source-pixel space and mapped to texture coordinates through tex_mat, so
+         // flips, crops and decoder padding handled by the texture matrix keep working.
+         private const val EASU_BODY = """
+-            uniform mat4 tex_mat;
++            uniform mat2 pix_to_tex;
++            uniform vec2 tex_off;
+             uniform vec2 frame_size;
+             varying vec2 uv;
+ 
++            // pix_to_tex / tex_off fold 1/frame_size and the texture matrix into one affine map
++            // (computed once per frame on the CPU), so each of the 12 taps costs a single mat2*vec2.
+             vec3 fetchTap(vec2 pixel) {
+-              vec2 half_texel = 0.5 / frame_size;
+-              vec2 st = clamp((pixel + 0.5) / frame_size, half_texel, 1.0 - half_texel);
+-              return sampleSrc((tex_mat * vec4(st, 0.0, 1.0)).xy);
++              vec2 p = clamp(pixel, vec2(0.0), frame_size - 1.0);
++              return sampleSrc(pix_to_tex * (p + 0.5) + tex_off);
+             }
+ 
+             float luma(vec3 c) {
