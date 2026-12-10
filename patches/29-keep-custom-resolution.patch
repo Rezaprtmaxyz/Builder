@@ -1,0 +1,141 @@
+From af3e474ee686fbafadd086f0d457d582be4b9741 Mon Sep 17 00:00:00 2001
+From: OpenNOW mod <mod@example.com>
+Date: Thu, 10 Dec 2026 23:27:53 +0000
+Subject: [PATCH] Keep custom stream resolutions through the device adjustment
+
+A custom WxH (for example 1640x720) passed the plan check but was then snapped to a preset by
+height tier during the device adjustment, so the session asked for 1280x720. Preset resolutions
+are still snapped to their aspect ratio; custom ones are left exactly as chosen.
+
+- Add normalizeStreamResolutionKeepingCustom and use it in the device adjustment, the stable
+  CloudMatch profile, the decoder support checks and the requested-resolution displays
+- Add a test: a custom resolution survives adjustedForDevice
+---
+ .../opennow/AndroidRecommendedProfile.kt      |  2 +-
+ .../com/opencloudgaming/opennow/Models.kt     | 21 +++++++++++++------
+ .../opennow/OpenNowStreamStatus.kt            |  2 +-
+ .../opennow/StreamResolutionTest.kt           |  8 +++++++
+ 4 files changed, 25 insertions(+), 8 deletions(-)
+
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/AndroidRecommendedProfile.kt b/android/app/src/main/java/com/opencloudgaming/opennow/AndroidRecommendedProfile.kt
+index 0c1d747..4e5f6d2 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/AndroidRecommendedProfile.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/AndroidRecommendedProfile.kt
+@@ -164,7 +164,7 @@ internal fun StreamSettings.performanceOverridesComparedTo(
+     report: RuntimeCodecReport?,
+ ): List<String> {
+     recommended ?: return emptyList()
+-    val selectedResolution = normalizeStreamResolutionForAspect(resolution, aspectRatio)
++    val selectedResolution = normalizeStreamResolutionKeepingCustom(resolution, aspectRatio)
+     val recommendedResolution = normalizeStreamResolutionForAspect(recommended.resolution, recommended.aspectRatio)
+     val selectedPixels = parseResolutionPixelsOrNull(selectedResolution)
+     val recommendedPixels = parseResolutionPixelsOrNull(recommendedResolution)
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+index 2ebc342..2ad2e5e 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+@@ -1312,6 +1312,15 @@ private fun customStreamResolutionOrNull(resolution: String): Pair<Int, Int>? =
+         isKnownStreamResolution(resolution) || resolution in UNSUPPORTED_LEGACY_STREAM_RESOLUTIONS
+     }
+ 
++/**
++ * Snaps a preset resolution to its aspect ratio, but leaves a custom WxH exactly as chosen.
++ * Presets are snapped by height tier, so without this a custom 1640x720 became 1280x720 once the
++ * launch profile went through the device adjustment, even though the plan check had accepted it.
++ */
++internal fun normalizeStreamResolutionKeepingCustom(resolution: String, aspectRatio: String): String =
++    customStreamResolutionOrNull(resolution)?.let { "${it.first}x${it.second}" }
++        ?: normalizeStreamResolutionForAspect(resolution, aspectRatio)
++
+ private val UNSUPPORTED_LEGACY_STREAM_RESOLUTIONS = setOf(
+     "1600x720",
+     "2400x1080",
+@@ -2337,7 +2346,7 @@ internal fun StreamSettings.adjustedForDevice(report: RuntimeCodecReport?): Stre
+         // selected bitrate ceiling.
+         // The server-negotiated and decoded dimensions are reported separately at runtime.
+         return lowPowerProfile.copy(
+-            resolution = normalizeStreamResolutionForAspect(resolution, aspectRatio),
++            resolution = normalizeStreamResolutionKeepingCustom(resolution, aspectRatio),
+         )
+     }
+ 
+@@ -2362,7 +2371,7 @@ internal fun StreamSettings.adjustedForDevice(report: RuntimeCodecReport?): Stre
+     }.withStableAndroidCloudMatchProfile()
+         .withoutAndroidTvSharpening(report)
+     return compatible.copy(
+-        resolution = normalizeStreamResolutionForAspect(compatible.resolution, compatible.aspectRatio),
++        resolution = normalizeStreamResolutionKeepingCustom(compatible.resolution, compatible.aspectRatio),
+     )
+ }
+ 
+@@ -2391,7 +2400,7 @@ private fun CodecCapability?.launchResolutionSupport(settings: StreamSettings):
+     val probedSupport = supportsStreamResolution(settings)
+     if (probedSupport == true) return true
+ 
+-    val normalized = normalizeStreamResolutionForAspect(settings.resolution, settings.aspectRatio)
++    val normalized = normalizeStreamResolutionKeepingCustom(settings.resolution, settings.aspectRatio)
+     val (width, height) = parseResolutionPixels(normalized)
+     // Some Android TV codec implementations omit or underreport VideoCapabilities even
+     // though WebRTC successfully opens their hardware decoder. Honor the selected 1440p
+@@ -2406,7 +2415,7 @@ private fun CodecCapability?.supportsStreamResolution(settings: StreamSettings):
+     this ?: return null
+     val maxWidth = maxSupportedWidth ?: return null
+     val maxHeight = maxSupportedHeight ?: return null
+-    val normalized = normalizeStreamResolutionForAspect(settings.resolution, settings.aspectRatio)
++    val normalized = normalizeStreamResolutionKeepingCustom(settings.resolution, settings.aspectRatio)
+     val (width, height) = parseResolutionPixels(normalized)
+     val maxPixelCount = (maxWidth * maxHeight * DECODER_RESOLUTION_HEADROOM).roundToInt()
+     return width <= maxWidth * 2 &&
+@@ -2451,7 +2460,7 @@ private fun StreamSettings.androidWebRtcColorQuality(): ColorQuality {
+ }
+ 
+ private fun StreamSettings.withStableAndroidCloudMatchProfile(): StreamSettings {
+-    val normalizedResolution = normalizeStreamResolutionForAspect(resolution, aspectRatio)
++    val normalizedResolution = normalizeStreamResolutionKeepingCustom(resolution, aspectRatio)
+     // Keep the observed low 21:9 mode at its supported 60 FPS profile.
+     val geometryCompatibleFps = if (normalizedResolution == LOW_ULTRAWIDE_STREAM_RESOLUTION) {
+         LOW_ULTRAWIDE_STREAM_MAX_FPS
+@@ -2468,7 +2477,7 @@ private fun StreamSettings.withStableAndroidCloudMatchProfile(): StreamSettings
+ internal fun StreamSettings.lowPowerPerformanceWarningReasons(report: RuntimeCodecReport?): List<String> {
+     if (report?.lowPowerGpuProfile != true && report?.constrainedRuntimeProfile != true) return emptyList()
+ 
+-    val normalizedResolution = normalizeStreamResolutionForAspect(resolution, aspectRatio)
++    val normalizedResolution = normalizeStreamResolutionKeepingCustom(resolution, aspectRatio)
+     val (width, height) = parseResolutionPixels(normalizedResolution)
+     return buildList {
+         if (width * height > LOW_POWER_RECOMMENDED_PIXEL_COUNT) add("$normalizedResolution resolution")
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamStatus.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamStatus.kt
+index 9af9cff..33b9e9a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamStatus.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamStatus.kt
+@@ -514,7 +514,7 @@ private fun StreamStatsMetricItems(
+     if (metrics.resolution) {
+         StreamStatsText(
+             streamStats.resolution?.let(::formatRuntimeResolution)
+-                ?: formatRuntimeResolution(normalizeStreamResolutionForAspect(streamSettings.resolution, streamSettings.aspectRatio)),
++                ?: formatRuntimeResolution(normalizeStreamResolutionKeepingCustom(streamSettings.resolution, streamSettings.aspectRatio)),
+             modifier = itemModifier,
+         )
+     }
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/StreamResolutionTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/StreamResolutionTest.kt
+index 9fe09fa..39aa5e8 100644
+--- a/android/app/src/test/java/com/opencloudgaming/opennow/StreamResolutionTest.kt
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/StreamResolutionTest.kt
+@@ -518,6 +518,14 @@ class StreamResolutionTest {
+         assertEquals(1728 to 720, streamResolutionPixels(settings))
+     }
+ 
++    @Test
++    fun customResolutionSurvivesDeviceAdjustment() {
++        val adjusted = StreamSettings(resolution = "1640x720", aspectRatio = "16:9").adjustedForDevice(null)
++
++        assertEquals("1640x720", adjusted.resolution)
++        assertEquals(1640 to 720, streamResolutionPixels(adjusted))
++    }
++
+     @Test
+     fun freePlanPreservesCustomUltrawideResolutionInsidePixelBounds() {
+         val adjusted = StreamSettings(resolution = "1728x720", aspectRatio = "21:9")
+-- 
+2.43.0
+
