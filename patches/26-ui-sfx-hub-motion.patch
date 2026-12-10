@@ -1,0 +1,1038 @@
+From fd08afdc0c7d4ce058b738196a8baf276fff57e2 Mon Sep 17 00:00:00 2001
+From: OpenNOW mod <mod@example.com>
+Date: Thu, 10 Dec 2026 10:31:45 +0000
+Subject: [PATCH] Game Hub: PS5-style menu sounds and light transitions
+
+- UiSoundManager: SoundPool (2 streams, sonification usage) with four bundled WAVs; only plays in
+  normal ring mode with the new uiSoundsEnabled setting on; released right before a stream starts
+- Focus tick (key/D-pad driven), select, back and launch hooks in the Game Hub, plus a settings switch
+- Backdrop crossfade (320 ms) with slow 1.0 to 1.05 drift, static vignette, no blur
+- Rail cards: 1.07 scale over 220 ms, accent border, inactive cards dimmed to 0.72
+- Title, info and Play button enter with fadeIn + 8 dp slideInVertically on selection change
+---
+ .../com/opencloudgaming/opennow/Models.kt     |   2 +
+ .../opennow/OpenNowSettingsControls.kt        |   6 +-
+ .../opennow/OpenNowSettingsScreens.kt         |   9 ++
+ .../com/opencloudgaming/opennow/SpaceUi.kt    |  84 +++++++-----
+ .../opencloudgaming/opennow/SpaceUiFlair.kt   | 112 +++++++++++++++
+ .../opencloudgaming/opennow/SpaceUiMotion.kt  |   7 +-
+ .../opencloudgaming/opennow/SpaceUiScene.kt   |   5 +-
+ .../com/opencloudgaming/opennow/Streaming.kt  |   2 +
+ .../opencloudgaming/opennow/UiSoundManager.kt | 128 ++++++++++++++++++
+ android/app/src/main/res/raw/sfx_back.wav     | Bin 0 -> 6218 bytes
+ android/app/src/main/res/raw/sfx_focus.wav    | Bin 0 -> 3130 bytes
+ android/app/src/main/res/raw/sfx_launch.wav   | Bin 0 -> 6438 bytes
+ android/app/src/main/res/raw/sfx_select.wav   | Bin 0 -> 5776 bytes
+ .../app/src/main/res/values-in/strings.xml    |   2 +
+ android/app/src/main/res/values/strings.xml   |   2 +
+ 15 files changed, 321 insertions(+), 38 deletions(-)
+ create mode 100644 android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiFlair.kt
+ create mode 100644 android/app/src/main/java/com/opencloudgaming/opennow/UiSoundManager.kt
+ create mode 100644 android/app/src/main/res/raw/sfx_back.wav
+ create mode 100644 android/app/src/main/res/raw/sfx_focus.wav
+ create mode 100644 android/app/src/main/res/raw/sfx_launch.wav
+ create mode 100644 android/app/src/main/res/raw/sfx_select.wav
+
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+index 0f936e5..2ebc342 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+@@ -640,6 +640,8 @@ data class AppSettings(
+     val showFavoriteIconOnGameCards: Boolean = false,
+     /** Shows a catalog marker when NVIDIA names a paid minimum streaming membership. */
+     val showPremiumMarker: Boolean = true,
++    /** Short PS5-style menu sounds (focus, select, back, launch). Only audible in normal ring mode. */
++    val uiSoundsEnabled: Boolean = true,
+     val expressiveUi: Boolean = true,
+     val uselessMascotEnabled: Boolean = false,
+     val uselessMascotDelaySeconds: Int = 5,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsControls.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsControls.kt
+index 91dd8b3..4c13a8e 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsControls.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsControls.kt
+@@ -78,10 +78,14 @@ internal fun SettingSwitch(
+     indentLevel: Int = 0,
+     onCheckedChange: (Boolean) -> Unit,
+ ) {
++    val sounds = rememberUiSounds()
+     ControlSwitchRow(
+         label = label,
+         checked = checked,
+-        onCheckedChange = onCheckedChange,
++        onCheckedChange = { value ->
++            sounds.play(UiSfx.Select)
++            onCheckedChange(value)
++        },
+         description = description,
+         enabled = enabled,
+         indentLevel = indentLevel,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+index c35485f..e5d6f1b 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+@@ -1709,6 +1709,15 @@ private fun SettingsContent(
+                 ) { enabled ->
+                     viewModel.updateSettings(settings.copy(showPremiumMarker = enabled))
+                 }
++                val uiSoundContext = androidx.compose.ui.platform.LocalContext.current
++                androidx.compose.runtime.SideEffect { UiSoundManager.shared(uiSoundContext).enabled = settings.uiSoundsEnabled }
++                SettingSwitch(
++                    label = stringResource(R.string.settings_ui_sounds),
++                    checked = settings.uiSoundsEnabled,
++                    description = stringResource(R.string.settings_ui_sounds_desc),
++                ) { enabled ->
++                    viewModel.updateSettings(settings.copy(uiSoundsEnabled = enabled))
++                }
+                 NumberSlider(
+                     label = stringResource(R.string.settings_card_size),
+                     value = settings.posterSizeScale,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index b0c9d33..9a8db55 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -152,7 +152,13 @@ internal fun SpaceUiScreen(
+     val listState = rememberLazyListState()
+     val discoveryScroll = rememberScrollState()
+     var discoverCatalog by rememberSaveable { mutableStateOf(false) }
+-    BackHandler(enabled = inputEnabled && state.page == AppPage.Home && discoverCatalog) { discoverCatalog = false }
++    val sounds = rememberUiSounds()
++    androidx.compose.runtime.SideEffect { sounds.enabled = state.settings.uiSoundsEnabled }
++    LaunchedEffect(state.settings.uiSoundsEnabled) { if (state.settings.uiSoundsEnabled) sounds.warmUp() }
++    BackHandler(enabled = inputEnabled && state.page == AppPage.Home && discoverCatalog) {
++        sounds.play(UiSfx.Back)
++        discoverCatalog = false
++    }
+     LaunchedEffect(discoverCatalog) { if (!discoverCatalog) discoveryScroll.scrollTo(0) }
+     val storeGridState = rememberLazyGridState()
+     val libraryGridState = rememberLazyGridState()
+@@ -248,10 +254,12 @@ internal fun SpaceUiScreen(
+     BoxWithConstraints(
+         Modifier.fillMaxSize().testTag("space-ui").spaceFullBleedViewport()
+             .onPreviewKeyEvent { event ->
++                if (event.type == KeyEventType.KeyDown && event.key.isSpaceNavigationKey()) sounds.noteNavigationInput()
+                 if (!inputEnabled) false
+                 else if (event.key == Key.ButtonL1 || event.key == Key.ButtonR1) {
+                     if (event.type == KeyEventType.KeyUp) {
+                         val delta = if (event.key == Key.ButtonR1) 1 else -1
++                        sounds.play(UiSfx.Focus)
+                         onNavigate(pages[(pages.indexOf(state.page) + delta + pages.size) % pages.size])
+                     }
+                     true
+@@ -340,7 +348,7 @@ internal fun SpaceUiScreen(
+                     modifier = Modifier.padding(top = 10.dp).fillMaxWidth())
+                 SpaceDiscoverCatalog(games, game?.id, storeGridState, selectedRequester, compact, state.settings.showPremiumMarker,
+                     Modifier.weight(1f), onFocused = { storeSelectedId = it }, onSelectGame = onSelectGame,
+-                    onBack = { discoverCatalog = false }, catalogControls = catalogControls,
++                    onBack = { sounds.play(UiSfx.Back); discoverCatalog = false }, catalogControls = catalogControls,
+                     ads = ads)
+             } else {
+                 if (searchVisible) {
+@@ -406,6 +414,7 @@ internal fun SpaceUiScreen(
+                                         cornerRadius = 22.dp,
+                                         launchHint = if (isSelected) railLaunchHint else null,
+                                         wideArtwork = !portraitRail,
++                                        railFocusAnimation = true,
+                                         modifier = if (isSelected) Modifier.focusRequester(selectedRequester) else Modifier,
+                                         onFocused = {
+                                             if (state.page == AppPage.Library) librarySelectedId = item.id
+@@ -418,31 +427,32 @@ internal fun SpaceUiScreen(
+                             if (showRailTitle) Text(game.title, color = SpaceWhite, fontSize = 18.sp, maxLines = 1,
+                                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp, top = 2.dp))
+                             if (showHero) Column(Modifier.padding(start = 4.dp, top = if (compact) 6.dp else 24.dp)) {
+-                                androidx.compose.animation.Crossfade(
+-                                    targetState = game.id,
+-                                    animationSpec = androidx.compose.animation.core.tween<Float>(
+-                                        if (reduceMotion) 0 else if (LocalSpaceFastNavigation.current) 60 else 260),
+-                                    label = "space-discover-hero") { heroId ->
+-                                    SpaceDiscoveryHero(games.firstOrNull { it.id == heroId } ?: game, compact, portrait, showDescription = false)
+-                                }
+                                 val playLabel = stringResource(R.string.space_ui_play_game)
+                                 val browseLabel = stringResource(R.string.space_ui_browse_all)
+-                                Row(Modifier.padding(top = if (compact) 10.dp else 22.dp),
+-                                    verticalAlignment = Alignment.CenterVertically,
+-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+-                                    SpaceControl(playLabel, modifier = Modifier.testTag("space-play-game"),
+-                                        minHeight = if (compact) 48.dp else 54.dp,
+-                                        horizontalPadding = 44.dp, enabled = inputEnabled,
+-                                        containerColor = SpaceInk.copy(alpha = .92f), shapeRadius = 14.dp,
+-                                        onClick = { onSelectGame(game) }) {
+-                                        Text(playLabel, color = SpaceWhite, fontSize = if (compact) 15.sp else 18.sp,
+-                                            fontWeight = FontWeight.Medium)
+-                                    }
+-                                    SpaceControl(browseLabel, modifier = Modifier.testTag("space-browse-all"),
+-                                        minHeight = if (compact) 48.dp else 54.dp, horizontalPadding = 18.dp,
+-                                        containerColor = SpaceInk.copy(alpha = .92f), shapeRadius = 14.dp,
+-                                        enabled = inputEnabled, onClick = { discoverCatalog = true }) {
+-                                        Icon(Icons.Outlined.MoreHoriz, contentDescription = null, modifier = Modifier.size(22.dp))
++                                // Title, info and the Play button enter together on every selection change.
++                                SpaceDetailEntrance(targetId = game.id, reduceMotion = reduceMotion) { heroId ->
++                                    val heroGame = games.firstOrNull { it.id == heroId } ?: game
++                                    Column {
++                                        SpaceDiscoveryHero(heroGame, compact, portrait, showDescription = false)
++                                        Row(Modifier.padding(top = if (compact) 10.dp else 22.dp),
++                                            verticalAlignment = Alignment.CenterVertically,
++                                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
++                                            SpaceControl(playLabel, modifier = Modifier.testTag("space-play-game"),
++                                                minHeight = if (compact) 48.dp else 54.dp,
++                                                horizontalPadding = 44.dp, enabled = inputEnabled,
++                                                containerColor = SpaceInk.copy(alpha = .92f), shapeRadius = 14.dp,
++                                                sfx = UiSfx.Launch,
++                                                onClick = { onSelectGame(heroGame) }) {
++                                                Text(playLabel, color = SpaceWhite, fontSize = if (compact) 15.sp else 18.sp,
++                                                    fontWeight = FontWeight.Medium)
++                                            }
++                                            SpaceControl(browseLabel, modifier = Modifier.testTag("space-browse-all"),
++                                                minHeight = if (compact) 48.dp else 54.dp, horizontalPadding = 18.dp,
++                                                containerColor = SpaceInk.copy(alpha = .92f), shapeRadius = 14.dp,
++                                                enabled = inputEnabled, onClick = { discoverCatalog = true }) {
++                                                Icon(Icons.Outlined.MoreHoriz, contentDescription = null, modifier = Modifier.size(22.dp))
++                                            }
++                                        }
+                                     }
+                                 }
+                             }
+@@ -538,7 +548,7 @@ private fun SpaceDiscoveryHero(game: GameInfo, compact: Boolean, portrait: Boole
+                 modifier = Modifier.testTag("space-discover-details").padding(top = 14.dp))
+         }
+     }
+-    Column(Modifier.fillMaxWidth(if (portrait) 1f else .72f).spaceArrival(game.id)) { title() }
++    Column(Modifier.fillMaxWidth(if (portrait) 1f else .72f)) { title() }
+ 
+ }
+ 
+@@ -636,23 +646,28 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+     showPremiumMarker: Boolean, modifier: Modifier, onFocused: () -> Unit, onClick: () -> Unit,
+     portraitArtwork: Boolean = false, fillWidth: Boolean = false,
+     artworkSize: Dp = if (compact) 98.dp else 134.dp, artworkAspectRatio: Float = 1f,
+-    showTitle: Boolean = true, cornerRadius: Dp = 14.dp, launchHint: String? = null, wideArtwork: Boolean = false) {
++    showTitle: Boolean = true, cornerRadius: Dp = 14.dp, launchHint: String? = null, wideArtwork: Boolean = false,
++    railFocusAnimation: Boolean = false) {
++    val sounds = rememberUiSounds()
+     val premiumMarker = showPremiumMarker && game.hasPremiumMembershipMarker()
+     val premiumDescription = stringResource(R.string.catalog_premium_marker)
+     var focused by remember { mutableStateOf(false) }
+-    val interaction = rememberSpaceInteraction(focused, tile = true, reduceMotion = reduceMotion)
++    // Rail cards: the chosen one grows to 1.07 over 220 ms; the rest are dimmed by spaceRailState.
++    val interaction = rememberSpaceInteraction(focused || (railFocusAnimation && selected), tile = true, reduceMotion = reduceMotion,
++        tileScale = if (railFocusAnimation) 1.07f else 1.045f, scaleDurationMillis = if (railFocusAnimation) 220 else 180)
+     val latestOnFocused by rememberUpdatedState(onFocused)
+     LaunchedEffect(interaction.hovered) { if (interaction.hovered) latestOnFocused() }
+     val shape = RoundedCornerShape(cornerRadius)
+     val verticalArtwork = portraitArtwork || artworkAspectRatio < 1f
+     val focusManager = LocalFocusManager.current
+     // The focus target includes the frame's gutter, so scroll-to-focus cannot crop its glow at a list edge.
+-    Box(modifier.onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
++    Box(modifier.onFocusChanged { focused = it.isFocused; if (it.isFocused) { sounds.focusMoved(); onFocused() } }
+         .hoverable(interaction.source)
+         .onPreviewKeyEvent { handleDpadFocusMove(it, focusManager) }
+         .focusProperties { canFocus = true }
+         .clickable(interactionSource = interaction.source, indication = null, onClick = {
+             latestOnFocused()
++            sounds.play(if (launchHint != null && selected) UiSfx.Launch else UiSfx.Select)
+             onClick()
+         })
+         .semantics {
+@@ -663,6 +678,7 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+         Box((if (portraitArtwork || fillWidth) Modifier.fillMaxWidth().aspectRatio(if (portraitArtwork) 628f / 888f else 1f)
+             else Modifier.height(artworkSize).aspectRatio(artworkAspectRatio))
+             .testTag("space-game-art-${game.id}").then(interaction.modifier)
++            .then(if (railFocusAnimation) Modifier.spaceRailState(selected, cornerRadius, reduceMotion) else Modifier)
+             .then(if (showTitle) Modifier.spaceFocusFrame(focused || interaction.hovered, cornerRadius, hovered = interaction.hovered) else Modifier)
+             .then(if (showTitle) Modifier.border(if (selected) 3.dp else 1.dp, if (selected) (if (launchHint != null) SpaceWhite.copy(alpha = .92f) else SpaceIce.copy(alpha = .8f)) else SpaceWhite.copy(alpha = .16f), shape) else Modifier)) {
+             Box(Modifier.fillMaxSize().clip(shape).background(SpaceInk)) {
+@@ -697,8 +713,9 @@ internal fun SpaceGameTile(game: GameInfo, selected: Boolean, compact: Boolean,
+ internal fun SpaceControl(label: String, modifier: Modifier = Modifier, active: Boolean = false,
+     filled: Boolean = false, rectangular: Boolean = false, enabled: Boolean = true, showFocusOutline: Boolean = true,
+     minHeight: Dp = if (filled) 52.dp else 48.dp, horizontalPadding: Dp = if (filled) 24.dp else 16.dp,
+-    containerColor: Color? = null, shapeRadius: Dp? = null,
++    containerColor: Color? = null, shapeRadius: Dp? = null, sfx: UiSfx? = UiSfx.Select,
+     onClick: () -> Unit, content: (@Composable RowScope.() -> Unit)? = null) {
++    val sounds = rememberUiSounds()
+     var focused by remember { mutableStateOf(false) }
+     val interaction = rememberSpaceInteraction(focused, enabled = enabled, cornerRadius = shapeRadius ?: if (rectangular) 4.dp else minHeight / 2,
+         showFocusOutline = showFocusOutline)
+@@ -706,7 +723,7 @@ internal fun SpaceControl(label: String, modifier: Modifier = Modifier, active:
+     val focusManager = LocalFocusManager.current
+     Row(modifier.defaultMinSize(minHeight = minHeight, minWidth = if (filled) 132.dp else 48.dp)
+         .then(interaction.modifier)
+-        .onFocusChanged { focused = it.isFocused }
++        .onFocusChanged { focused = it.isFocused; if (it.isFocused) sounds.focusMoved() }
+         .hoverable(interaction.source, enabled = enabled)
+         .graphicsLayer { alpha = if (enabled) 1f else .38f }
+         .clip(shape).then(if (containerColor != null) Modifier.background(containerColor) else Modifier)
+@@ -715,7 +732,10 @@ internal fun SpaceControl(label: String, modifier: Modifier = Modifier, active:
+             handleDpadFocusMove(event, focusManager)
+         }
+         .focusProperties { canFocus = enabled }
+-        .clickable(interactionSource = interaction.source, indication = null, enabled = enabled, onClick = onClick)
++        .clickable(interactionSource = interaction.source, indication = null, enabled = enabled, onClick = {
++            sfx?.let { sounds.play(it) }
++            onClick()
++        })
+         .semantics { contentDescription = label; selected = active }
+         .padding(horizontal = horizontalPadding, vertical = 9.dp),
+         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiFlair.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiFlair.kt
+new file mode 100644
+index 0000000..0f51a24
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiFlair.kt
+@@ -0,0 +1,112 @@
++package com.opencloudgaming.opennow
++
++import androidx.compose.animation.AnimatedContent
++import androidx.compose.animation.EnterTransition
++import androidx.compose.animation.ExitTransition
++import androidx.compose.animation.SizeTransform
++import androidx.compose.animation.core.Animatable
++import androidx.compose.animation.core.FastOutSlowInEasing
++import androidx.compose.animation.core.LinearOutSlowInEasing
++import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.animation.core.snap
++import androidx.compose.animation.core.tween
++import androidx.compose.animation.fadeIn
++import androidx.compose.animation.fadeOut
++import androidx.compose.animation.slideInVertically
++import androidx.compose.animation.togetherWith
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.remember
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.drawWithCache
++import androidx.compose.ui.geometry.CornerRadius
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.geometry.Size
++import androidx.compose.ui.graphics.Brush
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.draw.drawWithContent
++import androidx.compose.ui.graphics.drawscope.Stroke
++import androidx.compose.ui.graphics.graphicsLayer
++import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.unit.Dp
++import androidx.compose.ui.unit.dp
++
++/*
++ * Light Game Hub motion for phone GPUs: every animation below runs on a graphicsLayer or in the
++ * draw phase (no recomposition per frame, no real-time blur), and the vignette is a cached brush.
++ */
++
++/** Slow zoom and a hint of sideways drift while a backdrop is shown: scale 1.0 to 1.05. */
++@Composable
++internal fun Modifier.spaceBackdropDrift(key: Any?): Modifier {
++    val reduced = LocalReduceMotion.current
++    val fast = LocalSpaceFastNavigation.current
++    val progress = remember(key) { Animatable(0f) }
++    LaunchedEffect(progress, reduced, fast) {
++        if (reduced || fast) progress.snapTo(0f)
++        else progress.animateTo(1f, tween(9000, easing = LinearOutSlowInEasing))
++    }
++    return graphicsLayer {
++        val zoom = 1f + .05f * progress.value
++        scaleX = zoom
++        scaleY = zoom
++        translationX = -size.width * .012f * progress.value
++    }
++}
++
++/** Static, cached edge darkening that keeps text readable over any artwork. */
++internal fun Modifier.spaceStaticVignette(): Modifier = drawWithCache {
++    val vignette = Brush.radialGradient(
++        listOf(Color.Transparent, Color(0xFF05070C).copy(alpha = .55f)),
++        center = Offset(size.width / 2f, size.height / 2f),
++        radius = size.maxDimension * .75f,
++    )
++    onDrawBehind { drawRect(vignette) }
++}
++
++/**
++ * Rail card state: the chosen card keeps full brightness with a thin accent border that fades in,
++ * the others dim to 72%. Both are read in the layer and draw phases only.
++ */
++@Composable
++internal fun Modifier.spaceRailState(selected: Boolean, cornerRadius: Dp, reduceMotion: Boolean): Modifier {
++    val fast = LocalSpaceFastNavigation.current
++    val spec = tween<Float>(if (reduceMotion) 0 else if (fast) 90 else 220, easing = FastOutSlowInEasing)
++    val dim = animateFloatAsState(if (selected) 1f else .72f, spec, label = "space-rail-dim")
++    val accent = animateFloatAsState(if (selected) 1f else 0f, spec, label = "space-rail-accent")
++    return graphicsLayer { alpha = dim.value }.drawWithContent {
++        drawContent()
++        val progress = accent.value
++        if (progress > 0f) {
++            val width = 1.5.dp.toPx()
++            drawRoundRect(
++                color = SpaceIce.copy(alpha = .85f * progress),
++                topLeft = Offset(width / 2f, width / 2f),
++                size = Size(size.width - width, size.height - width),
++                cornerRadius = CornerRadius((cornerRadius.toPx() - width / 2f).coerceAtLeast(0f)),
++                style = Stroke(width),
++            )
++        }
++    }
++}
++
++/** Title, info and the Play button enter together with a fade and a thin 8 dp slide on each selection change. */
++@Composable
++internal fun SpaceDetailEntrance(targetId: String, reduceMotion: Boolean, content: @Composable (String) -> Unit) {
++    val fast = LocalSpaceFastNavigation.current
++    val offset = with(LocalDensity.current) { 8.dp.roundToPx() }
++    AnimatedContent(
++        targetState = targetId,
++        transitionSpec = {
++            if (reduceMotion) {
++                EnterTransition.None togetherWith ExitTransition.None
++            } else {
++                val millis = if (fast) 70 else 220
++                (fadeIn(tween(millis, easing = FastOutSlowInEasing)) +
++                    slideInVertically(tween(millis, easing = FastOutSlowInEasing)) { offset }) togetherWith
++                    fadeOut(tween(if (fast) 0 else 90)) using SizeTransform(clip = false) { _, _ -> snap() }
++            }
++        },
++        label = "space-detail-entrance",
++    ) { id -> content(id) }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiMotion.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiMotion.kt
+index 458e9a5..0b0f9da 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiMotion.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiMotion.kt
+@@ -41,7 +41,8 @@ internal class SpaceInteraction(
+ 
+ @Composable
+ internal fun rememberSpaceInteraction(focused: Boolean, tile: Boolean = false, enabled: Boolean = true,
+-    reduceMotion: Boolean = LocalReduceForegroundMotion.current, cornerRadius: Dp = 4.dp, showFocusOutline: Boolean = true): SpaceInteraction {
++    reduceMotion: Boolean = LocalReduceForegroundMotion.current, cornerRadius: Dp = 4.dp, showFocusOutline: Boolean = true,
++    tileScale: Float = 1.045f, scaleDurationMillis: Int = 180): SpaceInteraction {
+     val fast = LocalSpaceFastNavigation.current
+     val source = remember { MutableInteractionSource() }
+     val hovered by source.collectIsHoveredAsState()
+@@ -52,10 +53,10 @@ internal fun rememberSpaceInteraction(focused: Boolean, tile: Boolean = false, e
+     val scale = animateFloatAsState(when {
+         reduceMotion -> 1f
+         enabled && pressed -> .97f
+-        engaged && tile -> 1.045f
++        engaged && tile -> tileScale
+         engaged -> 1.015f
+         else -> 1f
+-    }, tween(if (reduceMotion) 0 else if (fast) 45 else if (pressed) 80 else 180, easing = FastOutSlowInEasing), label = "space-scale")
++    }, tween(if (reduceMotion) 0 else if (fast) 45 else if (pressed) 80 else scaleDurationMillis, easing = FastOutSlowInEasing), label = "space-scale")
+     val lift = with(LocalDensity.current) { (if (tile) 3.dp else 0.dp).toPx() }
+     val liftEnabled = !reduceMotion && !pressed
+     val usesLayer = !tile || remember(scale, emphasis, liftEnabled) {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt
+index a569338..75e14e3 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUiScene.kt
+@@ -108,11 +108,12 @@ internal fun SpaceSceneBackdrop(url: String?, sharp: Boolean = false) {
+     val hasArt = url != null
+     val ink = if (hasArt) SpaceNeutralInk else SpaceInk
+     Box(Modifier.fillMaxSize().clipToBounds().background(if (hasArt) Brush.verticalGradient(listOf(ink, ink)) else Brush.verticalGradient(listOf(SpacePsBlueDeep, SpaceInk)))) {
+-        Crossfade(url, animationSpec = tween(if (reduceMotion) 0 else if (LocalSpaceFastNavigation.current) 80 else 480), label = "space-scene") { image ->
+-            if (image != null) UrlImage(image, Modifier.fillMaxSize().spaceArtworkArrival(image))
++        Crossfade(url, animationSpec = tween(if (reduceMotion) 0 else if (LocalSpaceFastNavigation.current) 80 else 320), label = "space-scene") { image ->
++            if (image != null) UrlImage(image, Modifier.fillMaxSize().spaceBackdropDrift(image))
+         }
+         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(if (sharp) listOf(ink.copy(alpha = .55f), Color.Transparent) else listOf(ink.copy(alpha = .96f), ink.copy(alpha = .28f)))))
+         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(if (sharp) listOf(ink.copy(alpha = .30f), Color.Transparent, ink.copy(alpha = .78f)) else listOf(ink.copy(alpha = .36f), Color.Transparent, ink))))
++        if (hasArt) Box(Modifier.fillMaxSize().spaceStaticVignette())
+         // Cached, static lighting gives unillustrated screens the same depth as game hubs.
+         // No blur, particles, timers, or per-frame background work on phone/TV GPUs.
+         if (!hasArt) Box(Modifier.fillMaxSize().drawWithCache {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt
+index dafd421..6aaa1ba 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt
+@@ -1025,6 +1025,8 @@ class NativeStreamClient(
+ 
+     fun start(session: SessionInfo, settings: StreamSettings, physicalInput: PhysicalInputSettings = PhysicalInputSettings(), lockStreamProfile: Boolean = false) {
+         if (released) return
++        // Menu sounds must not hold audio or memory while the stream (and the game's audio) runs.
++        UiSoundManager.releaseShared()
+         physicalInputSettings = physicalInput.normalized()
+         this.session = session
+         this.settings = settings
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/UiSoundManager.kt b/android/app/src/main/java/com/opencloudgaming/opennow/UiSoundManager.kt
+new file mode 100644
+index 0000000..ddf5175
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/UiSoundManager.kt
+@@ -0,0 +1,128 @@
++package com.opencloudgaming.opennow
++
++import android.content.Context
++import android.media.AudioAttributes
++import android.media.AudioManager
++import android.media.SoundPool
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.remember
++import androidx.compose.ui.input.key.Key
++import androidx.compose.ui.platform.LocalContext
++
++/** The four short menu sounds, bundled in res/raw (mono, 22.05 kHz, all under 150 ms). */
++internal enum class UiSfx(val resId: Int, val volume: Float) {
++    /** Soft crystal tick when focus moves between cards or menu items. */
++    Focus(R.raw.sfx_focus, .55f),
++
++    /** Gentle confirmation when a game or a setting is chosen. */
++    Select(R.raw.sfx_select, .8f),
++
++    /** Low whoosh when going back or closing something. */
++    Back(R.raw.sfx_back, .7f),
++
++    /** Short chime on Play, right before a stream session begins. */
++    Launch(R.raw.sfx_launch, .9f),
++}
++
++/**
++ * Instant menu sounds on a tiny [SoundPool] (two streams, sonification usage, no music).
++ * Silent unless the phone is in normal ring mode and the UI sounds setting is on.
++ * [releaseShared] frees everything just before a stream session starts, so menu audio never
++ * competes with the game's audio or memory; the next menu sound simply rebuilds the pool.
++ */
++internal class UiSoundManager private constructor(context: Context) {
++    private val appContext = context.applicationContext
++    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
++    private val lock = Any()
++    private var pool: SoundPool? = null
++    private val soundIds = HashMap<UiSfx, Int>()
++    private val ready = HashSet<Int>()
++    private var lastFocusNanos = 0L
++
++    @Volatile
++    private var lastNavigationNanos = 0L
++
++    @Volatile
++    var enabled: Boolean = true
++
++    /** Loads the sounds ahead of the first use so the first tick is not lost. */
++    fun warmUp() {
++        if (!enabled) return
++        synchronized(lock) { if (pool == null) pool = createPool() }
++    }
++
++    /** Called for D-pad, arrow, Tab and shoulder key presses; see [focusMoved]. */
++    fun noteNavigationInput() {
++        lastNavigationNanos = System.nanoTime()
++    }
++
++    /**
++     * Focus ticks only when a key or D-pad move caused the focus change, so focus that the app
++     * places by itself (opening a screen, returning from a stream) stays silent.
++     */
++    fun focusMoved() {
++        val now = System.nanoTime()
++        if (now - lastNavigationNanos > NAVIGATION_WINDOW_NANOS) return
++        if (now - lastFocusNanos < FOCUS_MIN_GAP_NANOS) return
++        lastFocusNanos = now
++        play(UiSfx.Focus)
++    }
++
++    fun play(sfx: UiSfx) {
++        if (!enabled || audioManager?.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
++        synchronized(lock) {
++            val soundPool = pool ?: createPool().also { pool = it }
++            val id = soundIds[sfx] ?: return
++            if (id in ready) soundPool.play(id, sfx.volume, sfx.volume, 1, 0, 1f)
++        }
++    }
++
++    fun release() {
++        synchronized(lock) {
++            pool?.release()
++            pool = null
++            soundIds.clear()
++            ready.clear()
++        }
++    }
++
++    private fun createPool(): SoundPool {
++        val attributes = AudioAttributes.Builder()
++            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
++            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
++            .build()
++        val soundPool = SoundPool.Builder().setMaxStreams(2).setAudioAttributes(attributes).build()
++        soundPool.setOnLoadCompleteListener { _, id, status ->
++            if (status == 0) synchronized(lock) { ready.add(id) }
++        }
++        UiSfx.values().forEach { soundIds[it] = soundPool.load(appContext, it.resId, 1) }
++        return soundPool
++    }
++
++    companion object {
++        private const val NAVIGATION_WINDOW_NANOS = 350_000_000L
++        private const val FOCUS_MIN_GAP_NANOS = 45_000_000L
++
++        @Volatile
++        private var instance: UiSoundManager? = null
++
++        fun shared(context: Context): UiSoundManager = instance ?: synchronized(this) {
++            instance ?: UiSoundManager(context).also { instance = it }
++        }
++
++        /** Frees the SoundPool right before a WebRTC stream session starts. */
++        fun releaseShared() {
++            instance?.release()
++        }
++    }
++}
++
++@Composable
++internal fun rememberUiSounds(): UiSoundManager {
++    val context = LocalContext.current
++    return remember(context) { UiSoundManager.shared(context) }
++}
++
++internal fun Key.isSpaceNavigationKey(): Boolean =
++    this == Key.DirectionUp || this == Key.DirectionDown || this == Key.DirectionLeft ||
++        this == Key.DirectionRight || this == Key.Tab || this == Key.ButtonL1 || this == Key.ButtonR1
+diff --git a/android/app/src/main/res/raw/sfx_back.wav b/android/app/src/main/res/raw/sfx_back.wav
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c55cccb85418f45b380b03999d7b9d5209b1148
+GIT binary patch
+literal 6218
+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
+ZG?_;N68|IraQA=6{XhDDlm7qT`hQVED!~8%
+
+literal 0
+HcmV?d00001
+
+diff --git a/android/app/src/main/res/raw/sfx_focus.wav b/android/app/src/main/res/raw/sfx_focus.wav
+new file mode 100644
+index 0000000000000000000000000000000000000000..88a8b5889308135bf2247708be7a20f875f91081
+GIT binary patch
+literal 3130
+zcmZuzd3;UR7G8UwbLY&n7-DJ!iJ+v^(3(?2q7*R{F@&n&QBq2U;L-BambRow<*7!h
+zVjkK?4V9{)<~fu^23L}s<mS%joW0&^-@otff6lpUt#5tn`_{SljCyPE;I4iE<NA#q
+zlre8{%OC(?bXt!E82BRqhai}dzBoOAasYbqo>DT}l>ntd*$+MR!Z^TmL(H_^ty*nN
+zX%!Q)!JT5Ou$^~)sk<H=5wS4jb;r#s)<-2RihIosTTtDrEU7ZgS?L!O-L?79kS7)F
+zY}bmyPGfq;m~2(O%0ITQ@x=#SZPK^tHFNyqkrzI3P42$3(+yEyIleNoHXkR4v~5xt
+zHIwJw>3j8re(7t6TbtcURcl`GhBxHg(7{ou;VZniuIumb49o6ri9Fiy=8N+$<DAWn
+z&BJ;|LU3OFE7uC2zZWyC^Blhwwu9CVwbQ+AEMZ~Q;YF5ZFOFPq+E5UCDQ<@3su@y!
+zwJuv5?td(_SJ-adp3=d0UK4{lh?pVj{+imFgZ5Nb5YQqNLTbf<$M2UI%*#7GjA-hP
+zug$exapuVr180Ur2g)Ax;o|a3q1W5B3i!FPwQXj-**ng#F)%xLiDhELZx6TH+|hNd
+z=jtCeq}GkHC#%y;(*tJ&MH?1XYb7<F@iDubg+ffjXY~slQ}K7R99R?3fuE_I`|J?+
+zw%i-uM|rj3LBp@E_I#UVU4Za=u73ACud<V+Wy}2mPuv$8;v2hq*UNT`)qjn7yL(ER
+z$yOdbuz7FeC1;NPYsU#CL+`S*_s=vG*!9oRxhBFHb&{WReA3v;l_1U;&Re?rl}nkn
+zRTYmlchsMuqr^(b8pmz-QphvTvs9byIHr2D)u4N~$)tdA<+Nk1v%tHON13>#pXr{m
+z-g?z$uwZ0!Q>`c2`MK*WB~I>Z$}+bz+;b;d&p9>(_79&YA8~t}N8D?*`MLyCi78j^
+z<4Ac~<C_|i6TBWexsSW*JX3L`-eZ(aKe5pb#WmMpOXx@b|JFLXm%4}gg4hFnq0wsC
+zA;#3bQ?Ka;gr=A>lx6OIp3_P;k2JhvT%lj6%(3lrykb5PJVzJkbGReCy|o{t7(=Du
+zr2L`hJKJP$nE#uB7Cza#+9SLt#9CQ4q#6Fh%bo7JFmWoNx8E3y^G0|zUlfGu?&x#%
+zsZiV4&;CA-31p^JZJ_snH$)x9rs=-c7wDd8MfRc2Ci+DIk8};n7VmIhcP)*t)D6{t
+zATLv9*)Mxu8ejS`sg2_Gx_pyF8)>PoM(5*0y^Z!v^{n|%^DemPd(U@B`3Mh76Lkx9
+z$?RiyssmuVWs32vDDpk_tx&VTBzMtWmlt9WSDLGxw82uQo1<0uMl0jAbk<E)Wlh?w
+zed+wm^ONqF`4efg+EKZw^b%3Lk9=D8@bk(pXTGx4kYZZSqSP#9yxI(R^Um^I`5f!)
+z8|nH`6c{%eu4A2YPpMPwsPHhE$<x8*`Nkc|z?7%kBz#I|^$YC~Bue$t63H$)c_w(%
+zq=UxOQlS>BZdUt>x7h%xSUS(MHLH8J(nNR9Ao2EEx@uQ#;u`BOZI-H7qT1f`l{T1E
+z-2_&3k2*!m!8qPkN|vk;s#JMS;A4FkT?Rf;U#R!BBuMAcQVqX@gM2~0-K;`?T>4Dd
+z)lOQPI14Me%0J-8#a-_PB}vNE593@!YfH7Kq6=Hc@AJoOw|2!FuT7Qr>&)z!Hcb0N
+z%fNLkix=>A><2Z@_eezO_R11`tz~H~MJ1kL|KfA`c&JjI`4+$g-5RME=4i*XRbo7p
+zvWdJY&%z9)Ou505bm_cM9M-C}N>K#$tUo`-_J}S@gjU7R%41oYxUI#C6g060)|w}=
+zd)ja%UF1vt^1mQKC|ZU%j{VsS=3{vfryW)D(O*uIe!<qFjW{4eA%i_)#Z2J$>Lm3B
+zw2<H7-7sE^5MD70ma$806&sBc)g<jQtB^ioC1QYBD&E2$VHG>Z+Oq><xSAl=@eia^
+zkT0f+e365t@G;9_XCO)}R};wL5*`6t#7a>@bL-h+mdS>|w_2&%3KFEw{2Tm2<cd&?
+zhh}UxOJ=|0aBYd^ftFG>>xa4Gj7Y`V5X&Yoe>MPPwf15!d&Wz_j7LPN*o@mDj;b!e
+zMUkl0iWt6(kAYfoNf_`7{sL`S7d8(ji45&9PUkACz;deUj1t^}rYw~CfkhN+Ghi{#
+zWM80F_{6)I1WzHDRl`1fs0|Prr13^bLnm?Egy~QYI(7;M;uY<#Sj3|E3P?gdCSnn0
+z!*g)Ka(F4qw0Za|JIk6tJB-2+SdBUG7nDJF_*OI(@VCS4PmINmI3L3xAMV3Nu;LuC
+zK&*kM%mH6vJod#c*b@rjI_!lVm?|EKS}0;$fSybojVEy&9D)nfZ6v-ehU4ojoArUo
+zI0)av5}ZeMCm|UEalSZ*vsh2&!Escz8U-$g0{EW(aUY94A^|elOSpjJaT@NxX0R6a
+zz-Mq5i$sms2(#G^*o{+hA$3cF^{^8bK@J`g{qQynVx!?xoI{9ra2Un5LMlwdU&Kz7
+zN!18gg-dWN*5i1>+yJjYH+&=<*qq&mDqM-HFdvOD4OYQ2@L~v>aR9Vn-w>14xRI2M
+zfmyHuX2KN&9D?h>k4=F>+<@Eg7IuNzkO?Co7g21)<4_G9ArC*t@30Erpt|{x2$>jw
+zH;LsrdY{;d+wlmhm`r#xAOOaa>LKLD7I=ocFb~gT0Hi=VjDu?Ihhu1(2gK|$?#3VR
+zHnxC~@GcC7Kd>jR$E8pVuR#%hk4Lc_J5nqSx<Wqo!PB@6_CW|7#~<-mbYM5qV-!S_
+zMk#2=eXtIkRC5$B(dNBQ?B610OUSEMupg$vQ#_78<2?+5J}?yeLODe?;ZVq<`<r+Q
+z&*5`&r!Vp743}^gWzQy`niH$j_y?)nmh$>T3>>C?`imUS1PO|1vYRw_2k1@50=qB^
+zb>zkbsK;Wwh>y?!orp_!aFcr5Fb-Bzhf<1MrP+c=#U7+=8Gee#a3FjLZQ%i4CjD&~
+zMJ&2gw`=6p9ZZ7^@P|8i4IiL~^h$&-5KJ0<Nh(Yy4OFVRg-;QnHT8?9x4nbpRS;G6
+z1{*1S4=ZUG+EOGI?6eoBusyla4l3|2akOC|ZBGYiK}`1I4eU)mg^_a)Xig`FQ(Zf{
+zzm5CQN)9K33{PnPpQA=B+tM+@MRFg=;U3_@Csbu62bw|~XbBoQb%roT5JnwEO0f=2
+z&<t9UZ}sHI4U8qkNP04#ks?molV&t^7`gK^b$FH3GC?Jl;R{qSm@u1>$|d+4y6I_2
+z1f+eeBK|;XL=g&y`-G^6SE;iHU(#<vBQXhvaM~IL?-RFRNPtk<lUm~8q0AtP_=AH~
+zsK!W|#RQGybt8Fdq&*I#+3HDG7e-TWPI--VjTG~vBayb1bQeV!g1EcTOH2%4CKRBU
+zjdmfN_^QO#Lx`MWM$nTc^^|R--a3kT(MP`+oUZkxtU?_Widm?eN>?i3bNXJUcX@?y
+okTyzB=o+ans2l(1z(2V_7!t(<Wg*4>e*b6x-2X3=F8|NxzjAl(H2?qr
+
+literal 0
+HcmV?d00001
+
+diff --git a/android/app/src/main/res/raw/sfx_launch.wav b/android/app/src/main/res/raw/sfx_launch.wav
+new file mode 100644
+index 0000000000000000000000000000000000000000..a324304d5bf4c3054212acf513839df8dbdf0e3f
+GIT binary patch
+literal 6438
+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
+YFwiv^Q8(~a&<6}iP=rEoNkMD>2U@gR{{R30
+
+literal 0
+HcmV?d00001
+
+diff --git a/android/app/src/main/res/raw/sfx_select.wav b/android/app/src/main/res/raw/sfx_select.wav
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d07427d809aafba0a401a2c842baa50bc752df0
+GIT binary patch
+literal 5776
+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
+
+literal 0
+HcmV?d00001
+
+diff --git a/android/app/src/main/res/values-in/strings.xml b/android/app/src/main/res/values-in/strings.xml
+index 86b5007..a1c638c 100644
+--- a/android/app/src/main/res/values-in/strings.xml
++++ b/android/app/src/main/res/values-in/strings.xml
+@@ -706,6 +706,8 @@
+     <string name="settings_show_favorite_icon_desc">Menampilkan tombol favorit di kartu game ponsel, genggam, dan TV.</string>
+     <string name="settings_show_premium_marker">Tampilkan penanda premium</string>
+     <string name="settings_show_premium_marker_desc">Menandai game yang butuh Membership GeForce NOW berbayar. Ini tidak menunjukkan kepemilikan game.</string>
++    <string name="settings_ui_sounds">Efek Suara Menu (UI SFX)</string>
++    <string name="settings_ui_sounds_desc">Suara singkat ala PS5 saat berpindah fokus, memilih, kembali, dan menekan Play. Hanya berbunyi saat HP dalam mode dering normal.</string>
+     <string name="catalog_premium_marker">PREMIUM</string>
+     <string name="catalog_premium_membership_required">Butuh Membership GeForce NOW Premium</string>
+     <string name="settings_card_size">Ukuran kartu game</string>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 4004faf..eb69b33 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -720,6 +720,8 @@
+     <string name="settings_show_favorite_icon_desc">Shows a favorite button on mobile, handheld, and TV game cards.</string>
+     <string name="settings_show_premium_marker">Show premium marker</string>
+     <string name="settings_show_premium_marker_desc">Marks games that require a paid GeForce NOW membership. This does not indicate game ownership.</string>
++    <string name="settings_ui_sounds">Menu sound effects (UI SFX)</string>
++    <string name="settings_ui_sounds_desc">Short PS5-style sounds when moving focus, selecting, going back and pressing Play. Only plays when the phone is in normal ring mode.</string>
+     <string name="catalog_premium_marker">PREMIUM</string>
+     <string name="catalog_premium_membership_required">Premium GeForce NOW membership required</string>
+     <string name="settings_card_size">Game card size</string>
+-- 
+2.43.0
+
