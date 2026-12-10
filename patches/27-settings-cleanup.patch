@@ -1,0 +1,93 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+index 0f936e5..b5f2b1b 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+@@ -225,7 +225,7 @@ data class StreamSettings(
+     val experimentalDynamicNetworkAdjustment: Boolean = false,
+     val experimentalDynamicMinimumBitrateMbps: Int = 5,
+     /** Caps the requested bitrate at 3 Mbps while the device is on mobile data. */
+-    val limitBitrateOnCellular: Boolean = true,
++    val limitBitrateOnCellular: Boolean = false,
+     val mouseSensitivity: Float = 1f,
+     /** Null preserves the shared mouse sensitivity used by older saved settings. */
+     val touchMouseSensitivity: Float? = null,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+index c35485f..72c9ff3 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+@@ -784,11 +784,6 @@ private fun SettingsContent(
+         }
+     }
+     CategorySettingsSection(selectedCategory, SettingsCategory.General, searchQuery, "App updates", "update", "updates", "disable update checking", "checking", "check", "download", "install", "apk") {
+-                if (state.androidUpdate.apkUpdatesAllowed) {
+-                    SettingSwitch(stringResource(R.string.settings_disable_update_checking), !settings.autoCheckForUpdates) { disabled ->
+-                        viewModel.updateSettings(settings.copy(autoCheckForUpdates = !disabled))
+-                    }
+-                }
+                 AndroidUpdatePanel(state = state, viewModel = viewModel)
+             }
+     val gameLanguageLabel = stringResource(R.string.settings_game_language)
+@@ -1813,27 +1808,6 @@ private fun SettingsContent(
+                     searchMode = searchQuery.isNotBlank(),
+                 )
+             }
+-    CategorySettingsSection(selectedCategory, SettingsCategory.BugReports, searchQuery, if (selectedCategory == SettingsCategory.BugReports && searchQuery.isBlank()) "" else stringResource(R.string.settings_category_bug_reports), "bug", "report", "issue", "status", "reply", "comment", "support", "published", "vote", "logs") {
+-                BugReportsSettings(
+-                    publishedState = state.publishedBugs,
+-                    onRefreshPublished = { viewModel.refreshPublishedBugs() },
+-                    onLoadMore = { viewModel.refreshPublishedBugs(loadMore = true) },
+-                    onVote = viewModel::votePublishedBug,
+-                    onUploadLogs = viewModel::uploadPublishedBugLogs,
+-                ) {
+-                    BugReportThreadsSettings(
+-                        state = state.bugReportThreads,
+-                        onRefresh = viewModel::refreshBugReportThreads,
+-                        onNewReport = {
+-                            viewModel.resetBugReportSubmission()
+-                            showBugReportDialog = true
+-                        },
+-                        onComment = viewModel::commentOnBugReport,
+-                        onClose = viewModel::closeBugReport,
+-                        onDelete = viewModel::deleteBugReport,
+-                    )
+-                }
+-            }
+     CategorySettingsSection(selectedCategory, SettingsCategory.TvPairing, searchQuery, stringResource(R.string.tv_pair_settings_title), "tv", "pair", "phone", "qr", "code", "network") {
+                 LocalTvSettingsPanel(
+                     state = state,
+@@ -1924,16 +1898,6 @@ private fun SettingsContent(
+                 OpenNowGitHubPanel()
+                 DeveloperPanel()
+             }
+-    if (searchQuery.isNotBlank()) {
+-        CategorySettingsSection(selectedCategory, SettingsCategory.Changelogs, searchQuery, stringResource(R.string.changelog_title), "changelog", "release", "notes", "what's new", "update") {
+-                ControlActionRow(
+-                    label = stringResource(R.string.changelog_history),
+-                    actionLabel = stringResource(R.string.changelog_open),
+-                    value = changelogs.firstOrNull()?.let { "${it.version} · ${it.versionCode}" },
+-                    onClick = { onSelectCategory(SettingsCategory.Changelogs) },
+-                )
+-        }
+-    }
+     CategorySettingsSection(selectedCategory, SettingsCategory.About, searchQuery, stringResource(R.string.settings_section_thanks), "thanks", "credits", "contributors", "darkevilpt", "discord", "community", "support", "donate", "donation", "paypal", "printedwaste") {
+                 ThanksPanel()
+             }
+@@ -2254,11 +2218,17 @@ private fun CategorySettingsSection(
+ private fun settingsCategories(developerOptionsUnlocked: Boolean): List<SettingsCategory> =
+     SettingsCategory.entries.filter {
+         it != SettingsCategory.TvPairing &&
++            it != SettingsCategory.BugReports &&
++            it != SettingsCategory.Changelogs &&
+             (it != SettingsCategory.Developer || developerOptionsUnlocked)
+     }
+ 
+ private fun settingsDetailCategories(developerOptionsUnlocked: Boolean): List<SettingsCategory> =
+-    SettingsCategory.entries.filter { it != SettingsCategory.Developer || developerOptionsUnlocked }
++    SettingsCategory.entries.filter {
++        it != SettingsCategory.BugReports &&
++            it != SettingsCategory.Changelogs &&
++            (it != SettingsCategory.Developer || developerOptionsUnlocked)
++    }
+ 
+ private fun settingsCategoryParent(category: SettingsCategory?): SettingsCategory? =
+     if (category == SettingsCategory.TvPairing) SettingsCategory.Account else null
