@@ -1,0 +1,277 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 79dfca9..8c27d34 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -48,7 +48,7 @@ android {
+     ndkVersion = "29.0.13846066"
+ 
+     defaultConfig {
+-        applicationId = "com.opencloudgaming.opennow.chizui"
++        applicationId = "com.opencloudgaming.opennow.next"
+         minSdk = 24
+         // Android 17 target changes are audited; LAN access is permission-gated at its feature boundary.
+         //noinspection EditedTargetSdkVersion
+diff --git a/android/app/google-services.json b/android/app/google-services.json
+index 0bb625b..3a1feef 100644
+--- a/android/app/google-services.json
++++ b/android/app/google-services.json
+@@ -42,6 +42,25 @@
+           "other_platform_oauth_client": []
+         }
+       }
++    },
++    {
++      "client_info": {
++        "mobilesdk_app_id": "1:370151241948:android:be51ed621d249f95975c19",
++        "android_client_info": {
++          "package_name": "com.opencloudgaming.opennow.next"
++        }
++      },
++      "oauth_client": [],
++      "api_key": [
++        {
++          "current_key": "AIzaSyBqDCW3XxD9GGfrbBgGLcT43pQcyMDVjHE"
++        }
++      ],
++      "services": {
++        "appinvite_service": {
++          "other_platform_oauth_client": []
++        }
++      }
+     }
+   ],
+   "configuration_version": "1"
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/AppUpdate.kt b/android/app/src/main/java/com/opencloudgaming/opennow/AppUpdate.kt
+index 092bf7e..12519eb 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/AppUpdate.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/AppUpdate.kt
+@@ -36,7 +36,8 @@ import kotlin.coroutines.resume
+ import kotlin.coroutines.resumeWithException
+ 
+ private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+-internal const val ANDROID_UPDATE_SOURCE_URL = "https://api.printedwaste.com/releases/opennow/latest"
++// Latest published (non-prerelease) GitHub release of the OpenNOW Next builds.
++internal const val ANDROID_UPDATE_SOURCE_URL = "https://api.github.com/repos/Rezaprtmaxyz/Builder/releases/latest"
+ internal const val GOOGLE_PLAY_STORE_PACKAGE = "com.android.vending"
+ internal const val GOOGLE_PLAY_STORE_LISTING_URL = "https://play.google.com/store/apps/details?id=${BuildConfig.APPLICATION_ID}"
+ private const val UPDATE_FILE_PROVIDER_AUTHORITY_SUFFIX = ".updates"
+@@ -681,23 +682,33 @@ internal fun parseAndroidUpdateCandidate(sourceUrl: String, body: String): Andro
+     )
+ }
+ 
++// GitHub releases have no version code field, so the release workflow writes a "versionCode: N" line into the notes.
++private val RELEASE_NOTES_VERSION_CODE = Regex("""(?im)^[ \t]*version[_ \t-]?code[ \t]*[:=][ \t]*(\d{1,9})[ \t]*\r?$""")
++
+ private fun parseGithubReleaseCandidate(sourceUrl: String, root: JsonObject): AndroidUpdateCandidate? {
+     val assets = root["assets"] as? JsonArray ?: return null
+-    val apkAsset = assets.mapNotNull { it as? JsonObject }
+-        .firstOrNull { asset ->
++    val apkAssets = assets.mapNotNull { it as? JsonObject }
++        .filter { asset ->
+             val name = asset.string("name").orEmpty()
+             val contentType = asset.string("content_type").orEmpty()
+             name.endsWith(".apk", ignoreCase = true) || contentType.equals(APK_MIME_TYPE, ignoreCase = true)
+-        } ?: return null
++        }
++    // Prefer the installable build when a release carries several APKs.
++    val apkAsset = apkAssets.firstOrNull { asset ->
++        val name = asset.string("name").orEmpty().lowercase()
++        "unsigned" !in name && "debug" !in name
++    } ?: apkAssets.firstOrNull() ?: return null
+     val apkUrl = apkAsset.string("browser_download_url", "downloadUrl", "url")?.let { resolveUpdateUrl(sourceUrl, it) } ?: return null
++    val notes = root.string("body")
+     val versionCode = root.long("versionCode", "version_code", "androidVersionCode")
++        ?: notes?.let { RELEASE_NOTES_VERSION_CODE.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+     return AndroidUpdateCandidate(
+         sourceUrl = sourceUrl,
+         apkUrl = apkUrl,
+         versionName = root.string("tag_name", "name")?.removePrefix("v"),
+         versionCode = versionCode,
+         sha256 = apkAsset.string("sha256", "digest")?.removePrefix("sha256:")?.cleanHex(),
+-        releaseNotes = normalizeReleaseNotes(root.string("body")),
++        releaseNotes = normalizeReleaseNotes(notes?.replace(RELEASE_NOTES_VERSION_CODE, "")?.trim()),
+         fileName = apkAsset.string("name"),
+     )
+ }
+diff --git a/android/app/src/main/res/values-ar/strings.xml b/android/app/src/main/res/values-ar/strings.xml
+index 14a4837..7344bdf 100644
+--- a/android/app/src/main/res/values-ar/strings.xml
++++ b/android/app/src/main/res/values-ar/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">جارٍ تشغيل OpenNOW</string>
+     <string name="login_with_provider">تسجيل الدخول باستخدام %1$s</string>
+     <string name="login_tv_start">تسجيل الدخول على جهاز آخر باستخدام %1$s</string>
+diff --git a/android/app/src/main/res/values-b+zh+Hans/strings.xml b/android/app/src/main/res/values-b+zh+Hans/strings.xml
+index 4043b66..615176d 100644
+--- a/android/app/src/main/res/values-b+zh+Hans/strings.xml
++++ b/android/app/src/main/res/values-b+zh+Hans/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">正在启动 OpenNOW</string>
+     <string name="login_with_provider">使用 %1$s 登录</string>
+     <string name="login_tv_start">在另一台设备上使用 %1$s 登录</string>
+diff --git a/android/app/src/main/res/values-de/strings.xml b/android/app/src/main/res/values-de/strings.xml
+index 4e4f0b3..2150e78 100644
+--- a/android/app/src/main/res/values-de/strings.xml
++++ b/android/app/src/main/res/values-de/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">OpenNOW wird gestartet</string>
+     <string name="login_with_provider">Mit %1$s anmelden</string>
+     <string name="login_tv_start">Auf einem anderen Gerät mit %1$s anmelden</string>
+diff --git a/android/app/src/main/res/values-es/strings.xml b/android/app/src/main/res/values-es/strings.xml
+index ec8dd16..12c9934 100644
+--- a/android/app/src/main/res/values-es/strings.xml
++++ b/android/app/src/main/res/values-es/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">Iniciando OpenNOW</string>
+     <string name="login_with_provider">Iniciar sesión con %1$s</string>
+     <string name="login_tv_start">Iniciar sesión en otro dispositivo con %1$s</string>
+diff --git a/android/app/src/main/res/values-fr/strings.xml b/android/app/src/main/res/values-fr/strings.xml
+index 7f52b1e..84fea28 100644
+--- a/android/app/src/main/res/values-fr/strings.xml
++++ b/android/app/src/main/res/values-fr/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">Démarrage d’OpenNOW</string>
+     <string name="login_with_provider">Se connecter avec %1$s</string>
+     <string name="login_tv_start">Se connecter sur un autre appareil avec %1$s</string>
+diff --git a/android/app/src/main/res/values-in/strings.xml b/android/app/src/main/res/values-in/strings.xml
+index 86b5007..150601f 100644
+--- a/android/app/src/main/res/values-in/strings.xml
++++ b/android/app/src/main/res/values-in/strings.xml
+@@ -7,7 +7,7 @@
+     <string name="profile_account_options">Opsi akun</string>
+     <string name="profile_identity">%1$s • %2$s</string>
+     <string name="profile_not_available">Tidak tersedia</string>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="action_close_opennow">Tutup OpenNOW</string>
+     <string name="status_starting_opennow">Mulai OpenNOW</string>
+     <string name="login_with_provider">Login dengan %1$s</string>
+diff --git a/android/app/src/main/res/values-ja/strings.xml b/android/app/src/main/res/values-ja/strings.xml
+index 2773c2b..86ce600 100644
+--- a/android/app/src/main/res/values-ja/strings.xml
++++ b/android/app/src/main/res/values-ja/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">OpenNOW を起動しています</string>
+     <string name="login_with_provider">%1$s でログイン</string>
+     <string name="login_tv_start">別のデバイスで %1$s を使ってログイン</string>
+diff --git a/android/app/src/main/res/values-ko/strings.xml b/android/app/src/main/res/values-ko/strings.xml
+index a5409a3..346655b 100644
+--- a/android/app/src/main/res/values-ko/strings.xml
++++ b/android/app/src/main/res/values-ko/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">OpenNOW 시작 중</string>
+     <string name="login_with_provider">%1$s 계정으로 로그인</string>
+     <string name="login_tv_start">다른 기기에서 %1$s 계정으로 로그인</string>
+diff --git a/android/app/src/main/res/values-nl/strings.xml b/android/app/src/main/res/values-nl/strings.xml
+index 0744498..41e8789 100644
+--- a/android/app/src/main/res/values-nl/strings.xml
++++ b/android/app/src/main/res/values-nl/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">OpenNOW wordt gestart</string>
+     <string name="login_with_provider">Inloggen met %1$s</string>
+     <string name="login_tv_start">Op een ander apparaat inloggen met %1$s</string>
+diff --git a/android/app/src/main/res/values-pl/strings.xml b/android/app/src/main/res/values-pl/strings.xml
+index 28eb455..735baef 100644
+--- a/android/app/src/main/res/values-pl/strings.xml
++++ b/android/app/src/main/res/values-pl/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">Uruchamianie OpenNOW</string>
+     <string name="login_with_provider">Zaloguj się przez %1$s</string>
+     <string name="login_tv_start">Zaloguj się na innym urządzeniu przez %1$s</string>
+diff --git a/android/app/src/main/res/values-pt/strings.xml b/android/app/src/main/res/values-pt/strings.xml
+index 4902fc9..a4f3221 100644
+--- a/android/app/src/main/res/values-pt/strings.xml
++++ b/android/app/src/main/res/values-pt/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">A iniciar o OpenNOW</string>
+     <string name="login_with_provider">Iniciar sessão com %1$s</string>
+     <string name="login_tv_start">Iniciar sessão noutro dispositivo com %1$s</string>
+diff --git a/android/app/src/main/res/values-ro/strings.xml b/android/app/src/main/res/values-ro/strings.xml
+index b7e67d8..62d4cf7 100644
+--- a/android/app/src/main/res/values-ro/strings.xml
++++ b/android/app/src/main/res/values-ro/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">Se pornește OpenNOW</string>
+     <string name="login_with_provider">Conectare cu %1$s</string>
+     <string name="login_tv_start">Conectare pe alt dispozitiv cu %1$s</string>
+diff --git a/android/app/src/main/res/values-ru/strings.xml b/android/app/src/main/res/values-ru/strings.xml
+index f9bf6ff..190a859 100644
+--- a/android/app/src/main/res/values-ru/strings.xml
++++ b/android/app/src/main/res/values-ru/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">Запуск OpenNOW</string>
+     <string name="login_with_provider">Войти через %1$s</string>
+     <string name="login_tv_start">Войти на другом устройстве через %1$s</string>
+diff --git a/android/app/src/main/res/values-tr/strings.xml b/android/app/src/main/res/values-tr/strings.xml
+index b894635..2babe59 100644
+--- a/android/app/src/main/res/values-tr/strings.xml
++++ b/android/app/src/main/res/values-tr/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">OpenNOW</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="status_starting_opennow">OpenNOW başlatılıyor</string>
+     <string name="login_with_provider">%1$s ile oturum aç</string>
+     <string name="login_tv_start">Başka bir cihazda %1$s ile oturum aç</string>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 4004faf..c766ce3 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -7,7 +7,7 @@
+     <string name="profile_account_options">Account options</string>
+     <string name="profile_identity">%1$s • %2$s</string>
+     <string name="profile_not_available">Not available</string>
+-    <string name="app_name">OpenNOW Chizui</string>
++    <string name="app_name">OpenNOW Next</string>
+     <string name="action_close_opennow">Close OpenNOW</string>
+     <string name="status_starting_opennow">Starting OpenNOW</string>
+     <string name="login_with_provider">Sign in with %1$s</string>
