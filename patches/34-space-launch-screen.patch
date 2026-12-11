@@ -1,0 +1,272 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceLaunchScreen.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceLaunchScreen.kt
+index 71c3c7b..65dd608 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceLaunchScreen.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceLaunchScreen.kt
+@@ -1,16 +1,36 @@
+ package com.opencloudgaming.opennow
+ 
++import androidx.compose.animation.core.LinearEasing
++import androidx.compose.animation.core.RepeatMode
++import androidx.compose.animation.core.animateFloat
++import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.animation.core.infiniteRepeatable
++import androidx.compose.animation.core.rememberInfiniteTransition
++import androidx.compose.animation.core.tween
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
+ import androidx.compose.foundation.layout.*
+ import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.rounded.Check
+ import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.Icon
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.*
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.draw.drawBehind
+ import androidx.compose.ui.focus.FocusRequester
+ import androidx.compose.ui.focus.focusRequester
++import androidx.compose.ui.geometry.CornerRadius
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.geometry.Size
++import androidx.compose.ui.graphics.Shape
++import androidx.compose.ui.layout.ContentScale
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalWindowInfo
+ import androidx.compose.ui.platform.testTag
+@@ -24,6 +44,22 @@ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+ import com.opencloudgaming.opennow.ui.theme.LocalReduceForegroundMotion
+ 
++/** The stages a launch moves through, shown as the step list under the cards. */
++private val LaunchStepLabels = listOf(
++    R.string.space_launch_step_queue,
++    R.string.space_launch_step_rig,
++    R.string.space_launch_step_connect,
++)
++
++private fun launchStepIndex(kind: QueueLaunchStatusKind): Int = when (kind) {
++    QueueLaunchStatusKind.QueuePosition,
++    QueueLaunchStatusKind.WaitingForRig,
++    QueueLaunchStatusKind.StartingSession -> 0
++    QueueLaunchStatusKind.SettingUpRig -> 1
++    QueueLaunchStatusKind.ConnectingStream,
++    QueueLaunchStatusKind.ResumingSession -> 2
++}
++
+ @Composable
+ internal fun SpaceLaunchScreen(state: OpenNowUiState, status: String, onMinimize: () -> Unit, onCancel: () -> Unit,
+     queuePosition: Int? = null, connectingProgress: (() -> Float)? = null) {
+@@ -31,45 +67,152 @@ internal fun SpaceLaunchScreen(state: OpenNowUiState, status: String, onMinimize
+     val requester = remember { FocusRequester() }
+     val focused = LocalWindowInfo.current.isWindowFocused
+     val minimizeEnabled = canMinimizeStreamLaunch(state.streamStatus, state.streamSession?.isReadyForStream() == true)
++    val stepIndex = launchStepIndex(queueLaunchStatus(state, queuePosition).kind)
++    val game = state.streamGame
+     LaunchedEffect(focused) { if (focused) requestFocusWithRetry(requester) }
+     SpaceUiTheme {
+         BoxWithConstraints(Modifier.fillMaxSize().testTag("space-launch").spaceFullBleedViewport()) {
+             val compact = maxHeight < 500.dp
+-            val narrow = maxWidth < 500.dp
+-            SpaceSceneBackdrop(state.streamGame?.let { gameTvBannerImageUrl(context, it) })
+-            Column(Modifier.fillMaxSize().spaceCutoutPadding().testTag("space-launch-content").spaceArrival(state.streamGame?.id)
+-                .padding(if (compact || narrow) 24.dp else 44.dp)) {
+-                OpenNowAppIcon(size = 32.dp)
+-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+-                    Column(Modifier.fillMaxWidth(if (narrow) 1f else .78f)
+-                        .verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+-                        verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 24.dp)) {
+-                        Text(state.streamGame?.title.orEmpty(), color = SpaceWhite, fontSize = if (compact || narrow) 34.sp else 54.sp,
+-                            lineHeight = if (compact || narrow) 40.sp else 62.sp, fontWeight = FontWeight.Light, maxLines = 2, overflow = TextOverflow.Ellipsis)
+-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+-                            if (state.error == null) SpaceLaunchStatusProgress(connectingProgress)
+-                            AnimatedQueueStatusText(status, queuePosition, compact,
+-                                modifier = Modifier.weight(1f, fill = false).testTag("space-queue-status")
+-                                    .spaceArrival(if (queuePosition == null) status else "queue")
+-                                    .clearAndSetSemantics { text = AnnotatedString(status) },
+-                                style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, fontWeight = FontWeight.Normal),
+-                                contentColor = SpaceWhite, reduceMotion = LocalReduceForegroundMotion.current)
+-                        }
+-                        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, maxLines = 3) }
++            val narrow = maxWidth < 560.dp
++            SpaceSceneBackdrop(game?.let { gameTvBannerImageUrl(context, it) })
++            Column(Modifier.fillMaxSize().spaceCutoutPadding().testTag("space-launch-content").spaceArrival(game?.id)
++                .padding(if (compact || narrow) 20.dp else 36.dp),
++                verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 18.dp)) {
++                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
++                    OpenNowAppIcon(size = 32.dp)
++                    Text(stringResource(R.string.space_launch_title), color = SpaceWhite, fontSize = if (compact) 20.sp else 28.sp,
++                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                }
++                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
++                    if (!narrow && game != null) {
++                        SpaceLaunchGameCard(game, compact, Modifier.width(if (compact) 168.dp else 232.dp).fillMaxHeight())
+                     }
++                    SpaceLaunchStatusCard(state, status, queuePosition, connectingProgress, stepIndex, compact,
++                        Modifier.weight(1f).fillMaxHeight())
+                 }
+-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+-                    if (minimizeEnabled) SpaceControl(stringResource(R.string.action_minimize), Modifier.testTag("space-queue-minimize").focusRequester(requester),
+-                        filled = true, minHeight = 52.dp, onClick = onMinimize)
++                SpaceLaunchSteps(stepIndex, compact)
++                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
++                    val buttonHeight = if (compact) 46.dp else 52.dp
++                    if (minimizeEnabled) SpaceControl(stringResource(R.string.action_minimize),
++                        Modifier.weight(1f).testTag("space-queue-minimize").focusRequester(requester)
++                            .border(1.dp, SpaceWhite.copy(alpha = .3f), RoundedCornerShape(50)),
++                        minHeight = buttonHeight, onClick = onMinimize)
+                     SpaceControl(stringResource(R.string.action_cancel),
+-                        modifier = Modifier.testTag("space-queue-cancel").then(if (!minimizeEnabled) Modifier.focusRequester(requester) else Modifier),
+-                        filled = true, minHeight = 52.dp, onClick = onCancel)
++                        modifier = Modifier.weight(1f).testTag("space-queue-cancel")
++                            .then(if (!minimizeEnabled) Modifier.focusRequester(requester) else Modifier),
++                        filled = true, minHeight = buttonHeight, onClick = onCancel)
+                 }
+             }
+         }
+     }
+ }
+ 
++private fun Modifier.spaceLaunchCard(shape: Shape): Modifier =
++    clip(shape).background(SpaceInk.copy(alpha = .62f)).border(1.dp, SpaceWhite.copy(alpha = .14f), shape)
++
++@Composable
++private fun SpaceLaunchGameCard(game: GameInfo, compact: Boolean, modifier: Modifier) {
++    Column(modifier.testTag("space-launch-game").spaceLaunchCard(RoundedCornerShape(22.dp)).padding(if (compact) 10.dp else 14.dp),
++        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
++        Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SpaceInk)) {
++            UrlImage(catalogCardImageUrl(game, tvProfile = false, requestWidth = 512), Modifier.fillMaxSize(),
++                contentScale = ContentScale.Crop)
++        }
++        Text(game.title, color = SpaceWhite, fontSize = if (compact) 14.sp else 18.sp, lineHeight = if (compact) 18.sp else 23.sp,
++            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
++        spaceHeroMeta(game).takeIf { it.isNotBlank() }?.let { meta ->
++            Text(meta, color = SpaceMuted, fontSize = if (compact) 11.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
++        }
++    }
++}
++
++@Composable
++private fun SpaceLaunchStatusCard(state: OpenNowUiState, status: String, queuePosition: Int?, connectingProgress: (() -> Float)?,
++    stepIndex: Int, compact: Boolean, modifier: Modifier) {
++    // Overall progress = finished steps + progress inside the current one. It never moves backwards:
++    // the setup animation keeps running across the "set up" and "connect" steps.
++    val stepAnimation = animateFloatAsState(stepIndex.toFloat(), tween(450), label = "space-launch-step")
++    val overall: () -> Float = {
++        val inStep = (connectingProgress?.invoke() ?: 0f).coerceIn(0f, 1f)
++        ((stepAnimation.value + inStep) / LaunchStepLabels.size).coerceIn(0f, 1f)
++    }
++    val percent by remember(connectingProgress) { derivedStateOf { (overall() * 100f).toInt().coerceIn(0, 99) } }
++    Column(modifier.testTag("space-launch-status-card").spaceLaunchCard(RoundedCornerShape(22.dp))
++        .verticalScroll(rememberScrollState()).padding(if (compact) 16.dp else 22.dp),
++        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp)) {
++        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
++            Text(stringResource(R.string.space_launch_step_of, stepIndex + 1, LaunchStepLabels.size), color = SpaceMuted,
++                fontSize = if (compact) 12.sp else 14.sp, modifier = Modifier.weight(1f))
++            if (stepIndex > 0) Text("$percent%", color = SpaceWhite, fontSize = if (compact) 22.sp else 30.sp,
++                fontWeight = FontWeight.Light, modifier = Modifier.testTag("space-launch-percent"))
++        }
++        SpaceLaunchProgressBar(indeterminate = stepIndex == 0, fraction = overall)
++        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
++            if (state.error == null) SpaceLaunchStatusProgress(connectingProgress)
++            AnimatedQueueStatusText(status, queuePosition, compact,
++                modifier = Modifier.weight(1f, fill = false).testTag("space-queue-status")
++                    .spaceArrival(if (queuePosition == null) status else "queue")
++                    .clearAndSetSemantics { text = AnnotatedString(status) },
++                style = MaterialTheme.typography.titleLarge.copy(fontSize = if (compact) 18.sp else 22.sp, fontWeight = FontWeight.Normal),
++                contentColor = SpaceWhite, reduceMotion = LocalReduceForegroundMotion.current)
++        }
++        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, maxLines = 3) }
++    }
++}
++
++/** A thin bar: sweeps while the queue length is unknown, otherwise fills to [fraction]. */
++@Composable
++private fun SpaceLaunchProgressBar(indeterminate: Boolean, fraction: () -> Float) {
++    val reduceMotion = LocalReduceForegroundMotion.current
++    val sweep = rememberInfiniteTransition(label = "space-launch-sweep").animateFloat(
++        initialValue = 0f, targetValue = 1f,
++        animationSpec = infiniteRepeatable(tween<Float>(1500, easing = LinearEasing), RepeatMode.Restart),
++        label = "space-launch-sweep-value")
++    Box(Modifier.fillMaxWidth().height(6.dp).testTag("space-launch-bar").clearAndSetSemantics { }
++        .clip(RoundedCornerShape(50)).drawBehind {
++            val radius = CornerRadius(size.height / 2f)
++            drawRoundRect(SpaceWhite.copy(alpha = .14f), cornerRadius = radius)
++            if (indeterminate) {
++                val segment = size.width * .28f
++                val x = if (reduceMotion) 0f else (size.width - segment) * sweep.value
++                drawRoundRect(SpaceWhite, topLeft = Offset(x, 0f), size = Size(segment, size.height), cornerRadius = radius)
++            } else {
++                val filled = size.width * fraction().coerceIn(0f, 1f)
++                if (filled > 0f) drawRoundRect(SpaceWhite, size = Size(filled, size.height), cornerRadius = radius)
++            }
++        })
++}
++
++@Composable
++private fun SpaceLaunchSteps(current: Int, compact: Boolean) {
++    Row(Modifier.fillMaxWidth().testTag("space-launch-steps"), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
++        LaunchStepLabels.forEachIndexed { index, label ->
++            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                SpaceLaunchStepMarker(index, current)
++                Text(stringResource(label),
++                    color = if (index == current) SpaceWhite else SpaceMuted.copy(alpha = if (index < current) 1f else .7f),
++                    fontSize = if (compact) 11.sp else 13.sp,
++                    fontWeight = if (index == current) FontWeight.SemiBold else FontWeight.Normal,
++                    maxLines = 1, overflow = TextOverflow.Ellipsis)
++            }
++        }
++    }
++}
++
++@Composable
++private fun SpaceLaunchStepMarker(index: Int, current: Int) {
++    val circle = RoundedCornerShape(50)
++    when {
++        index < current -> Box(Modifier.size(16.dp).clip(circle).background(SpaceIce), contentAlignment = Alignment.Center) {
++            Icon(Icons.Rounded.Check, contentDescription = null, tint = SpaceInk, modifier = Modifier.size(11.dp))
++        }
++        index == current -> Box(Modifier.size(16.dp).border(2.dp, SpaceWhite, circle), contentAlignment = Alignment.Center) {
++            Box(Modifier.size(6.dp).clip(circle).background(SpaceWhite))
++        }
++        else -> Box(Modifier.size(16.dp).border(1.5.dp, SpaceMuted.copy(alpha = .6f), circle))
++    }
++}
++
+ @Composable
+ private fun SpaceLaunchStatusProgress(connectingProgress: (() -> Float)?) {
+     val modifier = Modifier.size(18.dp).testTag("space-launch-progress").clearAndSetSemantics { }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index b0c9d33..9bf3b53 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -727,7 +727,7 @@ internal fun SpaceControl(label: String, modifier: Modifier = Modifier, active:
+ }
+ 
+ /** "Publisher • Store" line under the hero title. */
+-private fun spaceHeroMeta(game: GameInfo): String = listOfNotNull(
++internal fun spaceHeroMeta(game: GameInfo): String = listOfNotNull(
+     storeHeroSubtitle(game),
+     game.availableStores.firstOrNull()?.let(::formatGameMetadataLabel)?.takeIf { it.isNotBlank() },
+ ).joinToString("  \u2022  ")
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 4004faf..ae3a392 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -223,6 +223,11 @@
+     <string name="queue_resuming_session">Resuming session</string>
+     <string name="queue_setting_up_rig">Setting up rig</string>
+     <string name="queue_starting_session">Starting session</string>
++    <string name="space_launch_title">Preparing your game</string>
++    <string name="space_launch_step_of">Step %1$d of %2$d</string>
++    <string name="space_launch_step_queue">Find a rig</string>
++    <string name="space_launch_step_rig">Set up the rig</string>
++    <string name="space_launch_step_connect">Connect to the stream</string>
+     <string name="queue_status">Queue status</string>
+     <string name="queue_ready_title">%1$s is ready to play!</string>
+     <string name="queue_ready_body">Your GFN queue is done. Tap to return to the app.</string>
