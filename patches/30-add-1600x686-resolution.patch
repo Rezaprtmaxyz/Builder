@@ -1,0 +1,25 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+index 6a420e5..7505cfd 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+@@ -1365,6 +1365,7 @@ internal val STREAM_RESOLUTION_OPTIONS = listOf(
+     StreamResolutionOption("1280x1024", "5:4", "1050"),
+     StreamResolutionOption(PORTAL_STREAM_RESOLUTION, "19.5:9", "720"),
+     StreamResolutionOption("1376x590", "21:9", "720"),
++    StreamResolutionOption("1600x686", "21:9", "720"),
+     StreamResolutionOption("1600x720", "20:9", "720"),
+     StreamResolutionOption("1680x720", "21:9", "720"),
+     StreamResolutionOption("2340x1080", "19.5:9", "1080", StreamResolutionPlan.Priority),
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/StreamResolutionTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/StreamResolutionTest.kt
+index 5162c2d..20051df 100644
+--- a/android/app/src/test/java/com/opencloudgaming/opennow/StreamResolutionTest.kt
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/StreamResolutionTest.kt
+@@ -613,7 +613,7 @@ class StreamResolutionTest {
+         assertEquals(listOf("1376x640", "2340x1080"), streamResolutionOptionsForAspect("19.5:9"))
+         assertEquals(listOf("1600x720"), streamResolutionOptionsForAspect("20:9"))
+         assertEquals(emptyList<String>(), streamResolutionOptionsForAspect("18:9"))
+-        assertEquals(listOf("1376x590", "1680x720", "2560x1080", "3440x1440", "5120x2160"), streamResolutionOptionsForAspect("21:9"))
++        assertEquals(listOf("1376x590", "1600x686", "1680x720", "2560x1080", "3440x1440", "5120x2160"), streamResolutionOptionsForAspect("21:9"))
+         assertEquals(listOf("3840x1080", "5120x1440"), streamResolutionOptionsForAspect("32:9"))
+     }
+ 
