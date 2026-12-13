@@ -1,0 +1,479 @@
+diff --git a/android/app/proguard-rules.pro b/android/app/proguard-rules.pro
+index acb51b4..138c2f6 100644
+--- a/android/app/proguard-rules.pro
++++ b/android/app/proguard-rules.pro
+@@ -6,3 +6,7 @@
+ -keepclassmembers class com.opencloudgaming.opennow.** {
+     @kotlinx.serialization.Serializable *;
+ }
++# Touch button looks are saved and shared as JSON by enum/field name (including custom PNGs).
++-keep class com.opencloudgaming.opennow.TouchButtonAppearance { *; }
++-keepclassmembers enum com.opencloudgaming.opennow.TouchButtonShape { *; }
++-keepclassmembers enum com.opencloudgaming.opennow.TouchButtonIcon { *; }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearance.kt b/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearance.kt
+index 008f976..998e965 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearance.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearance.kt
+@@ -3,7 +3,7 @@ package com.opencloudgaming.opennow
+ import kotlinx.serialization.Serializable
+ 
+ @Serializable
+-enum class TouchButtonShape { Theme, Circle, Square, Rounded, Hexagon, Diamond, Octagon, Trigger }
++enum class TouchButtonShape { Theme, Circle, Square, Rounded, Hexagon, Diamond, Octagon, Trigger, None }
+ 
+ @Serializable
+ data class TouchButtonAppearance(
+@@ -12,6 +12,10 @@ data class TouchButtonAppearance(
+     val shape: TouchButtonShape = TouchButtonShape.Theme,
+     val toggle: Boolean = false,
+     val sizeScale: Float = 1f,
++    /** A user-supplied PNG (Base64, at most [TOUCH_CUSTOM_ICON_MAX_PX] px) drawn in full colour. */
++    val customIconBase64: String? = null,
++    /** Hides the text label, e.g. when a custom PNG already says what the button does. */
++    val hideLabel: Boolean = false,
+ )
+ 
+ /** Default look: PlayStation symbols on the face buttons, and soft diamonds for the shoulder buttons. */
+@@ -32,6 +36,12 @@ internal fun AndroidTouchSettings.touchButtonAppearanceKeys(): List<String> =
+ 
+ internal const val TOUCH_BUTTON_LABEL_LIMIT = 12
+ 
++/** Longest side of a custom button PNG; larger pictures are shrunk when they are picked. */
++internal const val TOUCH_CUSTOM_ICON_MAX_PX = 160
++
++/** A 160x160 ARGB PNG stays far below this; it only stops an oversized import from bloating settings. */
++internal const val TOUCH_CUSTOM_ICON_MAX_BASE64 = 150_000
++
+ internal const val TOUCH_BUTTON_MIN_SIZE_SCALE = 0.5f
+ internal const val TOUCH_BUTTON_MAX_SIZE_SCALE = 2f
+ 
+@@ -42,6 +52,8 @@ internal fun TouchButtonAppearance.normalized(): TouchButtonAppearance = copy(
+     sizeScale = effectiveSizeScale(),
+     label = label.filterNot { it.isISOControl() }.trim().take(TOUCH_BUTTON_LABEL_LIMIT),
+     icon = icon?.takeIf { id -> TouchButtonIcon.entries.any { it.name == id } },
++    customIconBase64 = customIconBase64?.filterNot(Char::isWhitespace)
++        ?.takeIf { it.isNotEmpty() && it.length <= TOUCH_CUSTOM_ICON_MAX_BASE64 },
+ )
+ 
+ internal fun AndroidTouchSettings.withButtonAppearance(key: String, appearance: TouchButtonAppearance): AndroidTouchSettings {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt b/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt
+index b1ae855..9318d9c 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt
+@@ -1,5 +1,8 @@
+ package com.opencloudgaming.opennow
+ 
++import android.widget.Toast
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.annotation.StringRes
+ import com.opencloudgaming.opennow.ui.controls.ControlNavigationRow
+ import androidx.compose.foundation.layout.*
+@@ -13,10 +16,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.vector.ImageVector
++import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.semantics.contentDescription
+ import androidx.compose.ui.semantics.semantics
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
+ import kotlin.math.roundToInt
+ 
+ internal enum class TouchButtonIcon(val vector: ImageVector, @StringRes val labelRes: Int) {
+@@ -259,12 +266,29 @@ internal fun TouchButtonAppearanceDialog(
+     var shape by rememberSaveable(button) { mutableStateOf(saved.shape) }
+     var sizeScale by rememberSaveable(button) { mutableStateOf(saved.sizeScale) }
+     var toggle by rememberSaveable(button) { mutableStateOf(saved.toggle) }
++    // Not saveable: a Base64 picture can be large and must not ride along in the instance-state Bundle.
++    var customIcon by remember(button) { mutableStateOf(saved.customIconBase64) }
++    var hideLabel by rememberSaveable(button) { mutableStateOf(saved.hideLabel) }
++    val context = LocalContext.current
++    val scope = rememberCoroutineScope()
++    val pickPng = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
++        if (uri != null) scope.launch {
++            val encoded = withContext(Dispatchers.IO) { encodeTouchCustomIcon(context.contentResolver, uri) }
++            if (encoded == null) {
++                Toast.makeText(context, R.string.touch_button_png_failed, Toast.LENGTH_LONG).show()
++            } else {
++                customIcon = encoded
++                shape = TouchButtonShape.None
++                hideLabel = true
++            }
++        }
++    }
+     val appearanceOptions: @Composable () -> Unit = {
+         CompositionLocalProvider(
+             LocalTouchSkin provides touchSkinColors(touch.touchControllerStyle, 1f, touchSkinAccent(touch)),
+             LocalTouchSkinForm provides touchSkinForm(touch.touchControllerStyle),
+             LocalTouchButtonLabels provides true,
+-            LocalTouchButtonAppearances provides mapOf(button to TouchButtonAppearance(label, icon, shape, toggle, sizeScale)),
++            LocalTouchButtonAppearances provides mapOf(button to TouchButtonAppearance(label, icon, shape, toggle, sizeScale, customIcon, hideLabel)),
+         ) {
+             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                 TouchCapFace(touchButtonName(button, touch), false, 72.dp, appearanceKey = button)
+@@ -303,6 +327,20 @@ internal fun TouchButtonAppearanceDialog(
+                     label = { Text(touchButtonShapeLabel(choice)) })
+             }
+         }
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
++            OutlinedButton(onClick = { pickPng.launch("image/png") }, modifier = Modifier.weight(1f)) {
++                Text(stringResource(R.string.touch_button_png_pick), maxLines = 1)
++            }
++            OutlinedButton(
++                onClick = { customIcon = null; hideLabel = false },
++                enabled = customIcon != null,
++                modifier = Modifier.weight(1f),
++            ) { Text(stringResource(R.string.touch_button_png_remove), maxLines = 1) }
++        }
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text(stringResource(R.string.touch_button_hide_label), modifier = Modifier.weight(1f))
++            Switch(checked = hideLabel, onCheckedChange = { hideLabel = it })
++        }
+         Row(verticalAlignment = Alignment.CenterVertically) {
+             Text(stringResource(R.string.touch_button_toggle), modifier = Modifier.weight(1f))
+             Switch(checked = toggle, onCheckedChange = { toggle = it })
+@@ -335,7 +373,10 @@ internal fun TouchButtonAppearanceDialog(
+             }
+         }
+         if (!touch.touchButtonLabels) Text(stringResource(R.string.touch_labels_enable_hint))
+-        TextButton(onClick = { label = ""; icon = null; shape = TouchButtonShape.Theme; toggle = false; sizeScale = 1f }) {
++        TextButton(onClick = {
++            label = ""; icon = null; shape = TouchButtonShape.Theme; toggle = false; sizeScale = 1f
++            customIcon = null; hideLabel = false
++        }) {
+             Text(stringResource(R.string.touch_editor_reset))
+         }
+     }
+@@ -346,7 +387,8 @@ internal fun TouchButtonAppearanceDialog(
+         actions = {
+             TextButton(onClick = onDismiss) { Text(stringResource(R.string.touch_editor_cancel)) }
+             TextButton(onClick = {
+-                onChange(touch.withButtonAppearance(button, TouchButtonAppearance(label, icon, shape, toggle, sizeScale)))
++                onChange(touch.withButtonAppearance(button,
++                    TouchButtonAppearance(label, icon, shape, toggle, sizeScale, customIcon, hideLabel)))
+                 onDismiss()
+             }) { Text(stringResource(R.string.touch_editor_save)) }
+         },
+@@ -391,4 +433,5 @@ private fun touchButtonShapeLabel(shape: TouchButtonShape): String = stringResou
+     TouchButtonShape.Diamond -> R.string.touch_shape_diamond
+     TouchButtonShape.Octagon -> R.string.touch_shape_octagon
+     TouchButtonShape.Trigger -> R.string.touch_shape_trigger
++    TouchButtonShape.None -> R.string.touch_shape_none
+ })
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/TouchControlPresets.kt b/android/app/src/main/java/com/opencloudgaming/opennow/TouchControlPresets.kt
+index d6c54ee..149ca87 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/TouchControlPresets.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/TouchControlPresets.kt
+@@ -23,7 +23,7 @@ import kotlinx.serialization.json.Json
+ import java.util.UUID
+ 
+ internal const val MAX_TOUCH_PRESETS = 40
+-internal const val MAX_TOUCH_PRESET_CODE = 65536
++internal const val MAX_TOUCH_PRESET_CODE = 2_097_152
+ 
+ @Serializable
+ data class TouchControlPreset(
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/TouchControllerSkinPaint.kt b/android/app/src/main/java/com/opencloudgaming/opennow/TouchControllerSkinPaint.kt
+index 031d2e2..e06067a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/TouchControllerSkinPaint.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/TouchControllerSkinPaint.kt
+@@ -15,9 +15,15 @@ import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material3.Icon
+ import androidx.compose.material3.Text
++import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.animation.core.tween
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.CompositionLocalProvider
++import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.remember
++import androidx.compose.ui.layout.ContentScale
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.Modifier
+@@ -101,6 +107,10 @@ private fun capPath(bounds: Size, form: TouchSkinForm, inset: Float): Path {
+     return path
+ }
+ 
++/** A frameless button shrinks to this while pressed; its touch area never changes. */
++private const val TOUCH_FRAMELESS_PRESS_SCALE = 0.90f
++private const val TOUCH_FRAMELESS_PRESS_MS = 90
++
+ /** Overrides only the selected button, retaining its skin shading and input bounds. */
+ private fun buttonPath(bounds: Size, form: TouchSkinForm, inset: Float, shape: TouchButtonShape, shoulder: Boolean): Path {
+     if (shape == TouchButtonShape.Theme) return if (shoulder) shoulderPath(bounds, form, inset) else capPath(bounds, form, inset)
+@@ -136,6 +146,7 @@ private fun buttonPath(bounds: Size, form: TouchSkinForm, inset: Float, shape: T
+             capCornerPercent = if (shape == TouchButtonShape.Square) 0 else 30,
+         ), inset)
+         TouchButtonShape.Theme -> error("Theme shape is handled before custom paths")
++        TouchButtonShape.None -> Path() // Frameless buttons never paint a surface.
+     }
+     path.translate(Offset((bounds.width - extent) / 2f, (bounds.height - extent) / 2f))
+     return path
+@@ -626,11 +637,24 @@ private fun DrawScope.drawTouchStick(
+ /** Blank caps are a supported look; the d-pad arrowheads are not optional, a bare cross is unusable. */
+ @Composable
+ private fun TouchButtonLabel(label: String, pressed: Boolean, sizeSp: Float, appearanceKey: String, availableWidth: Dp) {
+-    if (!LocalTouchButtonLabels.current) return
+     val colors = LocalTouchSkin.current
+     val form = LocalTouchSkinForm.current
+     val appearance = LocalTouchButtonAppearances.current[appearanceKey]
+-    val icon = TouchButtonIcon.entries.firstOrNull { it.name == appearance?.icon }
++    val customIcon = rememberTouchCustomIcon(appearance?.customIconBase64)
++    if (customIcon != null) {
++        // Full colour on purpose: no tint, only the controller's opacity slider.
++        Image(
++            bitmap = customIcon,
++            contentDescription = appearance?.label?.takeIf { it.isNotBlank() },
++            modifier = Modifier.fillMaxSize(),
++            contentScale = ContentScale.Fit,
++            alpha = colors.opacity,
++            colorFilter = null,
++        )
++    }
++    if (appearance?.hideLabel == true || !LocalTouchButtonLabels.current) return
++    val icon = if (customIcon == null) TouchButtonIcon.entries.firstOrNull { it.name == appearance?.icon } else null
++    if (icon == null && customIcon != null && appearance?.label.isNullOrBlank()) return
+     if (icon != null) {
+         Icon(icon.vector, contentDescription = appearance?.label?.takeIf { it.isNotBlank() } ?: stringResource(icon.labelRes),
+             tint = colors.glyphFor(pressed), modifier = Modifier.size((sizeSp * 1.5f).dp))
+@@ -665,16 +689,25 @@ internal fun TouchCapFace(
+     val shape = LocalTouchButtonAppearances.current[appearanceKey]?.shape ?: TouchButtonShape.Theme
+     val sizeScale = LocalTouchButtonAppearances.current[appearanceKey]?.effectiveSizeScale() ?: 1f
+     val scale = if (pressed) form.pressScale else 1f
++    val frameless = shape == TouchButtonShape.None
++    val framelessScale by animateFloatAsState(
++        targetValue = if (frameless && pressed) TOUCH_FRAMELESS_PRESS_SCALE else 1f,
++        animationSpec = tween(durationMillis = TOUCH_FRAMELESS_PRESS_MS),
++        label = "touch-frameless-press",
++    )
+     Box(
+         modifier
+             .size(diameter * sizeScale)
+             .graphicsLayer {
+-                scaleX = scale
+-                scaleY = scale
++                val current = if (frameless) framelessScale else scale
++                scaleX = current
++                scaleY = current
+             }
+-            .drawBehind {
+-                drawTouchSurface(colors, form, pressed) { inset -> buttonPath(size, form, inset, shape, shoulder = false) }
+-            },
++            .then(
++                if (frameless) Modifier else Modifier.drawBehind {
++                    drawTouchSurface(colors, form, pressed) { inset -> buttonPath(size, form, inset, shape, shoulder = false) }
++                },
++            ),
+         contentAlignment = Alignment.Center,
+     ) {
+         // The legend tracks the cap so the size sliders move the whole control, not just its outline.
+@@ -684,7 +717,7 @@ internal fun TouchCapFace(
+ 
+ /** A trigger, a bumper, or a thumb-click pill. Input belongs to the caller. */
+ internal fun touchShoulderFaceSize(width: Float, height: Float, shape: TouchButtonShape): Size {
+-    val customCap = shape != TouchButtonShape.Theme && shape != TouchButtonShape.Trigger
++    val customCap = shape != TouchButtonShape.Theme && shape != TouchButtonShape.Trigger && shape != TouchButtonShape.None
+     val extent = if (customCap) min(width, height) else 0f
+     return if (customCap) Size(extent, extent) else Size(width, height)
+ }
+@@ -706,19 +739,28 @@ internal fun TouchShoulderFace(
+     val faceWidth = faceSize.width.dp * sizeScale
+     val faceHeight = faceSize.height.dp * sizeScale
+     val scale = if (pressed) form.pressScale else 1f
++    val frameless = shape == TouchButtonShape.None
++    val framelessScale by animateFloatAsState(
++        targetValue = if (frameless && pressed) TOUCH_FRAMELESS_PRESS_SCALE else 1f,
++        animationSpec = tween(durationMillis = TOUCH_FRAMELESS_PRESS_MS),
++        label = "touch-frameless-press",
++    )
+     Box(
+         modifier
+             .width(faceWidth)
+             .height(faceHeight)
+             .graphicsLayer {
+-                scaleX = scale
+-                scaleY = scale
++                val current = if (frameless) framelessScale else scale
++                scaleX = current
++                scaleY = current
+             }
+-            .drawBehind {
+-                drawTouchSurface(colors, form, pressed, rim = false) { inset ->
+-                    buttonPath(size, form, inset, shape, shoulder = true)
+-                }
+-            },
++            .then(
++                if (frameless) Modifier else Modifier.drawBehind {
++                    drawTouchSurface(colors, form, pressed, rim = false) { inset ->
++                        buttonPath(size, form, inset, shape, shoulder = true)
++                    }
++                },
++            ),
+         contentAlignment = Alignment.Center,
+     ) {
+         TouchButtonLabel(label, pressed, sizeSp = (faceHeight.value * 0.44f).coerceIn(7f, 18f), appearanceKey = appearanceKey, availableWidth = faceWidth * 0.82f)
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/TouchCustomIcon.kt b/android/app/src/main/java/com/opencloudgaming/opennow/TouchCustomIcon.kt
+new file mode 100644
+index 0000000..fd3a074
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/TouchCustomIcon.kt
+@@ -0,0 +1,63 @@
++package com.opencloudgaming.opennow
++
++import android.content.ContentResolver
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.net.Uri
++import android.util.Base64
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.remember
++import androidx.compose.ui.graphics.ImageBitmap
++import androidx.compose.ui.graphics.asImageBitmap
++import java.io.ByteArrayOutputStream
++import kotlin.math.max
++import kotlin.math.roundToInt
++
++/** Decodes a stored custom button PNG; null when absent or unreadable. */
++internal fun decodeTouchCustomIcon(base64: String?): ImageBitmap? {
++    if (base64.isNullOrEmpty()) return null
++    return runCatching {
++        val bytes = Base64.decode(base64, Base64.DEFAULT)
++        val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
++        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
++    }.getOrNull()
++}
++
++/** Decoded once per picture, so a button redrawing at stream frame rate never touches Base64 again. */
++@Composable
++internal fun rememberTouchCustomIcon(base64: String?): ImageBitmap? =
++    remember(base64) { decodeTouchCustomIcon(base64) }
++
++/**
++ * Reads the picture at [uri], shrinks it so its longest side is at most [TOUCH_CUSTOM_ICON_MAX_PX],
++ * keeps its transparency (ARGB_8888 -> PNG) and returns it as Base64. Null when it cannot be used.
++ */
++internal fun encodeTouchCustomIcon(resolver: ContentResolver, uri: Uri): String? = runCatching {
++    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
++    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
++    // Let the decoder drop whole powers of two first so a camera-sized PNG never fills memory.
++    var sample = 1
++    while (bounds.outWidth / (sample * 2) >= TOUCH_CUSTOM_ICON_MAX_PX &&
++        bounds.outHeight / (sample * 2) >= TOUCH_CUSTOM_ICON_MAX_PX
++    ) sample *= 2
++    val options = BitmapFactory.Options().apply {
++        inSampleSize = sample
++        inPreferredConfig = Bitmap.Config.ARGB_8888
++    }
++    val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
++        ?: return@runCatching null
++    val longest = max(decoded.width, decoded.height)
++    val bitmap = if (longest > TOUCH_CUSTOM_ICON_MAX_PX) {
++        val scale = TOUCH_CUSTOM_ICON_MAX_PX.toFloat() / longest
++        Bitmap.createScaledBitmap(
++            decoded,
++            max(1, (decoded.width * scale).roundToInt()),
++            max(1, (decoded.height * scale).roundToInt()),
++            true,
++        )
++    } else decoded
++    val out = ByteArrayOutputStream()
++    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) return@runCatching null
++    Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP).takeIf { it.length <= TOUCH_CUSTOM_ICON_MAX_BASE64 }
++}.getOrNull()
+diff --git a/android/app/src/main/res/values-in/strings.xml b/android/app/src/main/res/values-in/strings.xml
+index b54ff17..2c761a9 100644
+--- a/android/app/src/main/res/values-in/strings.xml
++++ b/android/app/src/main/res/values-in/strings.xml
+@@ -1253,6 +1253,11 @@
+     <string name="touch_shape_diamond">Belah ketupat</string>
+     <string name="touch_shape_octagon">Segi delapan</string>
+     <string name="touch_shape_trigger">Pemicu</string>
++    <string name="touch_shape_none">Tanpa Bingkai</string>
++    <string name="touch_button_png_pick">Pilih PNG</string>
++    <string name="touch_button_png_remove">Hapus PNG</string>
++    <string name="touch_button_png_failed">Gambar tidak bisa dipakai. Pilih PNG lain.</string>
++    <string name="touch_button_hide_label">Sembunyikan label</string>
+     <string name="touch_button_toggle">Ketuk untuk beralih</string>
+     <string name="touch_button_toggle_hint">Ketuk sekali untuk menahan, lalu ketuk lagi untuk melepas. Mengedit, mengganti tata letak, atau meninggalkan aplikasi melepas tombol yang ditahan.</string>
+     <string name="touch_presets_themes">Preset dan tema</string>
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/TouchCustomPngButtonTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/TouchCustomPngButtonTest.kt
+new file mode 100644
+index 0000000..6043f86
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/TouchCustomPngButtonTest.kt
+@@ -0,0 +1,51 @@
++package com.opencloudgaming.opennow
++
++import androidx.compose.ui.geometry.Size
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class TouchCustomPngButtonTest {
++    private val sample = "iVBORw0KGgo="
++
++    @Test
++    fun aFramelessPngButtonSurvivesExportAndImport() {
++        val touch = AndroidTouchSettings(
++            buttonAppearances = mapOf(
++                "A" to TouchButtonAppearance(
++                    shape = TouchButtonShape.None,
++                    customIconBase64 = sample,
++                    hideLabel = true,
++                ),
++            ),
++        )
++        val preset = newTouchPreset("Frameless", touch)
++        val imported = importTouchPreset(exportTouchPresetJson(preset))
++        assertNotNull(imported)
++        val appearance = imported!!.controls.buttonAppearances.getValue("A")
++        assertEquals(TouchButtonShape.None, appearance.shape)
++        assertEquals(sample, appearance.customIconBase64)
++        assertTrue(appearance.hideLabel)
++    }
++
++    @Test
++    fun oldSavedAppearancesStillLoadWithoutTheNewFields() {
++        val appearance = TouchButtonAppearance("Gas", "Accelerate", TouchButtonShape.Trigger)
++        assertNull(appearance.customIconBase64)
++        assertEquals(false, appearance.hideLabel)
++    }
++
++    @Test
++    fun anOversizedPictureIsDroppedWhenNormalising() {
++        val tooBig = "A".repeat(TOUCH_CUSTOM_ICON_MAX_BASE64 + 1)
++        assertNull(TouchButtonAppearance(customIconBase64 = tooBig).normalized().customIconBase64)
++        assertEquals(sample, TouchButtonAppearance(customIconBase64 = " $sample\n").normalized().customIconBase64)
++    }
++
++    @Test
++    fun aFramelessTriggerKeepsItsFullTouchRectangle() {
++        assertEquals(Size(72f, 32f), touchShoulderFaceSize(72f, 32f, TouchButtonShape.None))
++    }
++}
+diff --git a/locales/en.json b/locales/en.json
+index d81cd9b..8b5acd7 100644
+--- a/locales/en.json
++++ b/locales/en.json
+@@ -1222,6 +1222,11 @@
+     "touch_shape_diamond": "Diamond",
+     "touch_shape_octagon": "Octagon",
+     "touch_shape_trigger": "Trigger",
++    "touch_shape_none": "No frame",
++    "touch_button_png_pick": "Choose PNG",
++    "touch_button_png_remove": "Remove PNG",
++    "touch_button_png_failed": "That picture could not be used. Choose another PNG.",
++    "touch_button_hide_label": "Hide label",
+     "touch_button_toggle": "Tap to toggle",
+     "touch_button_toggle_hint": "Tap once to hold, then tap again to release. Editing, changing a layout or leaving the app releases held buttons.",
+     "touch_presets_themes": "Presets and themes",
