@@ -1,0 +1,187 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamStatus.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamStatus.kt
+index 4f86626..68bb8bc 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamStatus.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamStatus.kt
+@@ -371,6 +371,58 @@ internal fun StreamStatsPill(
+ /** Total RAM shown by the emulator-style HUD. Simulated, like every other number on it. */
+ private const val NATIVE_HUD_TOTAL_RAM_GB = 15f
+ 
++/**
++ * Metrics of the reference HUD, measured in its own screenshot pixels and scaled by one factor, so
++ * proportions (box, padding, character pitch, line pitch) match the original at any screen density.
++ */
++private const val HUD_DP_PER_REF_PX = 0.45f
++private const val HUD_REF_PITCH = 11f
++private const val HUD_REF_LINE = 18.3f
++private const val HUD_REF_GLYPH_HEIGHT = 12.3f
++private const val HUD_REF_PAD_X = 6.8f
++private const val HUD_REF_PAD_TOP = 7.4f
++private const val HUD_REF_PAD_BOTTOM = 6.6f
++
++private val HudBoxColor = Color(red = 3, green = 13, blue = 3, alpha = 245)
++private val HudWhite = Color(0xFFF8F8FC)
++private val HudGray = Color(0xFFA3A2A8)
++private val HudGreen = Color(0xFF96C89B)
++
++/** 5x7 dot-matrix glyphs for the characters the HUD uses; a slashed zero, like the reference. */
++private val NATIVE_HUD_GLYPHS: Map<Char, IntArray> = mapOf(
++    '0' to intArrayOf(0b01110, 0b10011, 0b10101, 0b10101, 0b10101, 0b11001, 0b01110),
++    '1' to intArrayOf(0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110),
++    '2' to intArrayOf(0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111),
++    '3' to intArrayOf(0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110),
++    '4' to intArrayOf(0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010),
++    '5' to intArrayOf(0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110),
++    '6' to intArrayOf(0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110),
++    '7' to intArrayOf(0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000),
++    '8' to intArrayOf(0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110),
++    '9' to intArrayOf(0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100),
++    'A' to intArrayOf(0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001),
++    'B' to intArrayOf(0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110),
++    'C' to intArrayOf(0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110),
++    'D' to intArrayOf(0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110),
++    'E' to intArrayOf(0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111),
++    'F' to intArrayOf(0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000),
++    'G' to intArrayOf(0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111),
++    'H' to intArrayOf(0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001),
++    'L' to intArrayOf(0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111),
++    'M' to intArrayOf(0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001),
++    'N' to intArrayOf(0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001),
++    'O' to intArrayOf(0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110),
++    'P' to intArrayOf(0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000),
++    'R' to intArrayOf(0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001),
++    'S' to intArrayOf(0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110),
++    'T' to intArrayOf(0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100),
++    'U' to intArrayOf(0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110),
++    'W' to intArrayOf(0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001),
++    '%' to intArrayOf(0b11000, 0b11001, 0b00010, 0b00100, 0b01000, 0b10011, 0b00011),
++    '.' to intArrayOf(0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100),
++    '/' to intArrayOf(0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000),
++)
++
+ /** One second of simulated "native game" numbers for the emulator-style HUD. These are not measurements. */
+ private data class NativeHudSample(
+     val fps: Int,
+@@ -385,18 +437,22 @@ private data class NativeHudSample(
+ )
+ 
+ private fun nextNativeHudSample(previous: NativeHudSample?, targetFps: Int, totalRamGb: Float): NativeHudSample {
+-    val dip = if (kotlin.random.Random.nextInt(12) == 0) kotlin.random.Random.nextInt(3, 7) else 0
+-    val fps = (targetFps - kotlin.random.Random.nextInt(0, 3) - dip).coerceAtLeast(20)
+-    val cpu = ((previous?.cpu ?: 32) + kotlin.random.Random.nextInt(-4, 5)).coerceIn(22, 46)
+-    val gpu = ((previous?.gpu ?: 58) + kotlin.random.Random.nextInt(-5, 6)).coerceIn(40, 78)
+-    val appRam = ((previous?.appRamGb ?: 1.4f) + kotlin.random.Random.nextInt(-2, 3) / 100f).coerceIn(1.2f, 1.7f)
+-    val usedRam = ((previous?.usedRamGb ?: (totalRamGb * 0.62f)) + kotlin.random.Random.nextInt(-3, 4) / 100f)
+-        .coerceIn(totalRamGb * 0.5f, totalRamGb * 0.75f)
+-    val heat = ((previous?.heat ?: 54) + kotlin.random.Random.nextInt(-1, 2)).coerceIn(48, 64)
++    val random = kotlin.random.Random
++    // Mostly pinned to the target with the odd dip, the way a real game's counter wobbles.
++    val dip = if (random.nextInt(14) == 0) random.nextInt(3, 8) else 0
++    val fps = (targetFps - random.nextInt(0, 2) - dip).coerceAtLeast(20)
++    val frameMs = (1000f / fps + random.nextInt(-3, 4) / 10f).coerceAtLeast(1f)
++    val cpu = ((previous?.cpu ?: 31) + random.nextInt(-3, 4)).coerceIn(22, 46)
++    val gpu = ((previous?.gpu ?: 64) + random.nextInt(-4, 5)).coerceIn(48, 84)
++    // App memory creeps up slowly during a session, with a little noise.
++    val appRam = ((previous?.appRamGb ?: 1.4f) + random.nextInt(-1, 3) / 100f).coerceIn(1.2f, 2.3f)
++    val usedRam = ((previous?.usedRamGb ?: (totalRamGb * 0.52f)) + random.nextInt(-2, 3) / 100f)
++        .coerceIn(totalRamGb * 0.48f, totalRamGb * 0.66f)
++    val heat = ((previous?.heat ?: 52) + random.nextInt(-1, 2)).coerceIn(46, 63)
+     return NativeHudSample(
+         fps = fps,
+-        frameMs = 1000f / fps,
+-        low1 = (fps - kotlin.random.Random.nextInt(4, 9)).coerceAtLeast(10),
++        frameMs = frameMs,
++        low1 = (fps - random.nextInt(4, 10)).coerceAtLeast(10),
+         cpu = cpu,
+         gpu = gpu,
+         appRamGb = appRam,
+@@ -406,6 +462,46 @@ private fun nextNativeHudSample(previous: NativeHudSample?, targetFps: Int, tota
+     )
+ }
+ 
++private data class NativeHudLine(val text: String, val color: Color)
++
++/** Draws the lines as a dot-matrix bitmap font on a near-opaque box, scaled from the reference's pixels. */
++@Composable
++private fun NativeHudText(lines: List<NativeHudLine>) {
++    val maxChars = lines.maxOf { it.text.length }
++    val refWidth = HUD_REF_PAD_X * 2f + maxChars * HUD_REF_PITCH
++    val refHeight = HUD_REF_PAD_TOP + (lines.size - 1) * HUD_REF_LINE + HUD_REF_GLYPH_HEIGHT + HUD_REF_PAD_BOTTOM
++    androidx.compose.foundation.Canvas(
++        Modifier.size((refWidth * HUD_DP_PER_REF_PX).dp, (refHeight * HUD_DP_PER_REF_PX).dp),
++    ) {
++        val unit = HUD_DP_PER_REF_PX.dp.toPx()
++        drawRect(HudBoxColor)
++        val dotWidth = HUD_REF_PITCH / 6f * unit
++        val dotHeight = HUD_REF_GLYPH_HEIGHT / 7f * unit
++        lines.forEachIndexed { row, line ->
++            val top = (HUD_REF_PAD_TOP + row * HUD_REF_LINE) * unit
++            line.text.forEachIndexed { column, character ->
++                val glyph = NATIVE_HUD_GLYPHS[character] ?: return@forEachIndexed
++                val left = (HUD_REF_PAD_X + column * HUD_REF_PITCH) * unit
++                for (dotRow in 0 until 7) {
++                    val bits = glyph[dotRow]
++                    for (dotColumn in 0 until 5) {
++                        if (((bits shr (4 - dotColumn)) and 1) == 1) {
++                            drawRect(
++                                color = line.color,
++                                topLeft = androidx.compose.ui.geometry.Offset(
++                                    left + dotColumn * dotWidth,
++                                    top + dotRow * dotHeight,
++                                ),
++                                size = androidx.compose.ui.geometry.Size(dotWidth + 0.6f, dotHeight + 0.6f),
++                            )
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
++
+ /**
+  * Emulator-style stats block. Every number here is simulated for fun and is NOT a measurement of the
+  * stream or the device; the setting that enables it is labelled "simulated".
+@@ -426,33 +522,18 @@ private fun NativeStyleHud(
+             sample = nextNativeHudSample(sample, targetFps, totalRamGb)
+         }
+     }
+-    val light = Color(0xFFF2F2F2)
+-    val muted = Color(0xFF8A8A8A)
+-    val green = Color(0xFF4CD964)
+-    val hudText = androidx.compose.ui.text.TextStyle(
+-        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+-        fontSize = 11.sp,
+-        lineHeight = 13.sp,
+-    )
+     val us = java.util.Locale.US
++    val lines = listOf(
++        NativeHudLine("${sample.fps} FPS", HudGreen),
++        NativeHudLine("%.1f MS  1%% LOW %d".format(us, sample.frameMs, sample.low1), HudWhite),
++        NativeHudLine("CPU ${sample.cpu}%", HudWhite),
++        NativeHudLine("GPU ${sample.gpu}%", HudWhite),
++        NativeHudLine("RAM %.1f GB  %.1f/%.1f".format(us, sample.appRamGb, sample.usedRamGb, sample.totalRamGb), HudWhite),
++        NativeHudLine("HEAT ${sample.heat}%", HudWhite),
++        NativeHudLine("SHADERS 0", HudGray),
++    )
+     Column(modifier.padding(OpenNowSpacing.sm)) {
+-        Column(
+-            Modifier
+-                .background(Color.Black.copy(alpha = backgroundAlpha.coerceIn(0.55f, 0.9f)), RoundedCornerShape(2.dp))
+-                .padding(horizontal = 6.dp, vertical = 4.dp),
+-        ) {
+-            Text("${sample.fps} FPS", color = green, style = hudText)
+-            Text("%.1f MS  1%% LOW %d".format(us, sample.frameMs, sample.low1), color = light, style = hudText)
+-            Text("CPU ${sample.cpu}%", color = light, style = hudText)
+-            Text("GPU ${sample.gpu}%", color = light, style = hudText)
+-            Text(
+-                "RAM %.1f GB  %.1f/%.1f".format(us, sample.appRamGb, sample.usedRamGb, sample.totalRamGb),
+-                color = light,
+-                style = hudText,
+-            )
+-            Text("HEAT ${sample.heat}%", color = light, style = hudText)
+-            Text("SHADERS 0", color = muted, style = hudText)
+-        }
++        NativeHudText(lines)
+         Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+             buttons()
+         }
