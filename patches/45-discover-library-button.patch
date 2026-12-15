@@ -1,0 +1,102 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index 9bf3b53..d2c74ca 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.foundation.verticalScroll
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.outlined.Refresh
+-import androidx.compose.material.icons.outlined.MoreHoriz
+ import androidx.compose.material.icons.outlined.Menu
+ import androidx.compose.material.icons.outlined.GridView
+ import androidx.compose.material.icons.outlined.Explore
+@@ -30,9 +29,6 @@ import androidx.compose.material.icons.outlined.VideoLibrary
+ import androidx.compose.material.icons.outlined.Settings
+ import androidx.compose.material.icons.outlined.Search
+ import androidx.compose.material.icons.outlined.SportsEsports
+-import androidx.compose.material.icons.outlined.BatteryAlert
+-import androidx.compose.material.icons.outlined.BatteryChargingFull
+-import androidx.compose.material.icons.outlined.BatteryFull
+ import androidx.compose.material.icons.outlined.SignalCellularAlt
+ import androidx.compose.material.icons.outlined.Wifi
+ import androidx.compose.material.icons.outlined.WifiOff
+@@ -353,8 +349,7 @@ internal fun SpaceUiScreen(
+                     Text(error, color = Color(0xFFFFB5A9), fontSize = 12.sp, maxLines = 2,
+                         overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+                 }
+-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()
+-                    .expandSpaceCatalogOnSwipe(inputEnabled && games.isNotEmpty()) { discoverCatalog = true }) {
++                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                     // Small tiles with one enlarged focused tile, like a console home screen.
+                     // GameHub-style wide tiles: focused ~31% and others ~27% of the rail width, all 16:9.
+                     // The height cap keeps the hero title and Play button on screen.
+@@ -376,13 +371,7 @@ internal fun SpaceUiScreen(
+                                 if (!railMotionReady) railMotionReady = true
+                                 else if (!reduceMotion && selectedIndex in games.indices) listState.animateScrollToItem(selectedIndex)
+                             }
+-                            LazyRow(state = listState, modifier = Modifier.fillMaxWidth().focusGroup().testTag("space-game-rail")
+-                                .onPreviewKeyEvent { event ->
+-                                    if (inputEnabled && event.key == Key.DirectionDown) {
+-                                        if (event.type == KeyEventType.KeyDown) discoverCatalog = true
+-                                        true
+-                                    } else false
+-                                },
++                            LazyRow(state = listState, modifier = Modifier.fillMaxWidth().focusGroup().testTag("space-game-rail"),
+                                 contentPadding = PaddingValues(start = if (showSwitch) 52.dp else 0.dp, end = if (showSwitch) 52.dp else 0.dp, top = 8.dp, bottom = 8.dp),
+                                 horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                                 items(games, key = { it.id }, contentType = { "space-game-tile" }) { item ->
+@@ -442,7 +431,7 @@ internal fun SpaceUiScreen(
+                                         minHeight = if (compact) 48.dp else 54.dp, horizontalPadding = 18.dp,
+                                         containerColor = SpaceInk.copy(alpha = .92f), shapeRadius = 14.dp,
+                                         enabled = inputEnabled, onClick = { discoverCatalog = true }) {
+-                                        Icon(Icons.Outlined.MoreHoriz, contentDescription = null, modifier = Modifier.size(22.dp))
++                                        Icon(Icons.Outlined.VideoLibrary, contentDescription = null, modifier = Modifier.size(22.dp))
+                                     }
+                                 }
+                             }
+@@ -736,8 +725,6 @@ private data class SpaceDeviceStatus(
+     val controller: Boolean = false,
+     /** 0 = offline, 1 = Wi-Fi or Ethernet, 2 = mobile data. */
+     val network: Int = 0,
+-    val charging: Boolean = false,
+-    val batteryPercent: Int = -1,
+ )
+ 
+ private fun readSpaceDeviceStatus(context: android.content.Context): SpaceDeviceStatus {
+@@ -757,22 +744,10 @@ private fun readSpaceDeviceStatus(context: android.content.Context): SpaceDevice
+             else -> 2
+         }
+     }.getOrDefault(0)
+-    val battery = runCatching {
+-        context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+-    }.getOrNull()
+-    val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+-    val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1) ?: -1
+-    val chargeState = battery?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+-    return SpaceDeviceStatus(
+-        controller = controller,
+-        network = network,
+-        charging = chargeState == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+-            chargeState == android.os.BatteryManager.BATTERY_STATUS_FULL,
+-        batteryPercent = if (level >= 0 && scale > 0) level * 100 / scale else -1,
+-    )
++    return SpaceDeviceStatus(controller = controller, network = network)
+ }
+ 
+-/** Controller, network and battery glyphs beside the clock, like a console home screen. */
++/** Controller and network glyphs beside the clock, like a console home screen. */
+ @Composable
+ private fun SpaceStatusIcons() {
+     val context = LocalContext.current
+@@ -794,11 +769,6 @@ private fun SpaceStatusIcons() {
+             2 -> Icons.Outlined.SignalCellularAlt
+             else -> Icons.Outlined.WifiOff
+         }, contentDescription = null, tint = SpaceWhite, modifier = Modifier.size(22.dp))
+-        Icon(when {
+-            status.charging -> Icons.Outlined.BatteryChargingFull
+-            status.batteryPercent in 0..15 -> Icons.Outlined.BatteryAlert
+-            else -> Icons.Outlined.BatteryFull
+-        }, contentDescription = null, tint = SpaceWhite, modifier = Modifier.size(22.dp))
+     }
+ }
+ 
