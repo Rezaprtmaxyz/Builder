@@ -1,0 +1,481 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt b/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt
+index c1a1943..2ce06e7 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/TouchButtonAppearanceEditor.kt
+@@ -289,18 +289,30 @@ internal fun TouchButtonAppearanceDialog(
+     val isStick = isTouchStickKey(button) || button == TOUCH_DPAD_KEY
+     val context = LocalContext.current
+     val scope = rememberCoroutineScope()
+-    val pickPng = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+-        if (uri != null) scope.launch {
+-            val encoded = withContext(Dispatchers.IO) { encodeTouchCustomIcon(context.contentResolver, uri) }
+-            if (encoded == null) {
+-                Toast.makeText(context, R.string.touch_button_png_failed, Toast.LENGTH_LONG).show()
+-            } else {
+-                customIcon = encoded
+-                icon = null
+-                if (!isStick) {
+-                    shape = TouchButtonShape.None
+-                    hideLabel = true
++    var importingPack by remember { mutableStateOf(false) }
++    var pack by remember { mutableStateOf<TouchIconPack?>(null) }
++    val applyPicture: (String) -> Unit = { encoded ->
++        customIcon = encoded
++        icon = null
++        if (!isStick) {
++            shape = TouchButtonShape.None
++            hideLabel = true
++        }
++    }
++    // One PNG applies straight away; a ZIP or several pictures open the icon-pack picker.
++    val pickPng = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
++        if (uris.isNotEmpty()) scope.launch {
++            importingPack = true
++            try {
++                val result = withContext(Dispatchers.IO) { readTouchIconPack(context.contentResolver, uris) }
++                when {
++                    result.entries.isEmpty() ->
++                        Toast.makeText(context, R.string.touch_button_png_failed, Toast.LENGTH_LONG).show()
++                    result.entries.size == 1 && !result.fromArchive -> applyPicture(result.entries.first().base64)
++                    else -> pack = result
+                 }
++            } finally {
++                importingPack = false
+             }
+         }
+     }
+@@ -363,8 +375,15 @@ internal fun TouchButtonAppearanceDialog(
+             }
+         }
+         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+-            OutlinedButton(onClick = { pickPng.launch("image/png") }, modifier = Modifier.weight(1f)) {
+-                Text(stringResource(R.string.touch_button_png_pick), maxLines = 1)
++            OutlinedButton(
++                onClick = {
++                    pickPng.launch(arrayOf("image/png", "image/webp", "image/jpeg", "application/zip",
++                        "application/x-zip-compressed", "application/octet-stream"))
++                },
++                enabled = !importingPack,
++                modifier = Modifier.weight(1f),
++            ) {
++                Text(stringResource(R.string.touch_icon_pack_pick), maxLines = 1)
+             }
+             OutlinedButton(
+                 onClick = {
+@@ -491,6 +510,21 @@ internal fun TouchButtonAppearanceDialog(
+             }
+         }
+     }
++    pack?.let { loaded ->
++        val matches = remember(loaded, touch) { matchTouchIconPack(loaded.entries, touchIconTargets(touch)) }
++        TouchIconPackDialog(
++            pack = loaded,
++            matchCount = matches.size,
++            onPick = { entry -> applyPicture(entry.base64); pack = null },
++            onApplyMatching = {
++                onChange(touch.withIconPackApplied(matches))
++                Toast.makeText(context, context.getString(R.string.touch_icon_pack_updated, matches.size), Toast.LENGTH_SHORT).show()
++                pack = null
++                onDismiss()
++            },
++            onDismiss = { pack = null },
++        )
++    }
+ }
+ 
+ @Composable
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/TouchCustomIcon.kt b/android/app/src/main/java/com/opencloudgaming/opennow/TouchCustomIcon.kt
+index fd3a074..acfc38a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/TouchCustomIcon.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/TouchCustomIcon.kt
+@@ -61,3 +61,34 @@ internal fun encodeTouchCustomIcon(resolver: ContentResolver, uri: Uri): String?
+     if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) return@runCatching null
+     Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP).takeIf { it.length <= TOUCH_CUSTOM_ICON_MAX_BASE64 }
+ }.getOrNull()
++
++/**
++ * Same as [encodeTouchCustomIcon] for pictures already in memory (entries of an icon-pack ZIP).
++ * A busy picture that is still too big for [TOUCH_CUSTOM_ICON_MAX_BASE64] at full size is retried
++ * smaller, since hundreds of KB of Base64 per button would bloat the saved layout.
++ */
++internal fun encodeTouchCustomIconBytes(bytes: ByteArray): String? = runCatching {
++    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
++    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
++    for (maxPx in intArrayOf(TOUCH_CUSTOM_ICON_MAX_PX, 128, 96)) {
++        var sample = 1
++        while (bounds.outWidth / (sample * 2) >= maxPx && bounds.outHeight / (sample * 2) >= maxPx) sample *= 2
++        val options = BitmapFactory.Options().apply {
++            inSampleSize = sample
++            inPreferredConfig = Bitmap.Config.ARGB_8888
++        }
++        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@runCatching null
++        val longest = max(decoded.width, decoded.height)
++        val bitmap = if (longest > maxPx) {
++            val scale = maxPx.toFloat() / longest
++            Bitmap.createScaledBitmap(decoded, max(1, (decoded.width * scale).roundToInt()),
++                max(1, (decoded.height * scale).roundToInt()), true)
++        } else decoded
++        val out = ByteArrayOutputStream()
++        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) return@runCatching null
++        val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
++        if (encoded.length <= TOUCH_CUSTOM_ICON_MAX_BASE64) return@runCatching encoded
++    }
++    null
++}.getOrNull()
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/TouchIconPack.kt b/android/app/src/main/java/com/opencloudgaming/opennow/TouchIconPack.kt
+new file mode 100644
+index 0000000..5bc0825
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/TouchIconPack.kt
+@@ -0,0 +1,172 @@
++package com.opencloudgaming.opennow
++
++import android.content.ContentResolver
++import android.net.Uri
++import android.provider.OpenableColumns
++import java.io.BufferedInputStream
++import java.io.InputStream
++import java.util.zip.ZipInputStream
++
++/** One picture of an icon pack: its file name without extension, and the shrunk PNG as Base64. */
++internal data class TouchIconPackEntry(val name: String, val base64: String)
++
++/** [fromArchive] is true when any source was a ZIP; a lone picture skips the pack picker. */
++internal class TouchIconPack(
++    val entries: List<TouchIconPackEntry>,
++    val skipped: Int,
++    val fromArchive: Boolean,
++)
++
++private const val PACK_MAX_ENTRIES = 256
++private const val PACK_MAX_ENTRY_BYTES = 6 * 1024 * 1024
++private const val PACK_MAX_TOTAL_BYTES = 64L * 1024 * 1024
++private val PACK_IMAGE_EXTENSIONS = setOf("png", "webp", "jpg", "jpeg")
++
++/** Lower case letters and digits only, so "Shift", "SHIFT.png" and "shift_" all meet. */
++internal fun normalizeIconName(raw: String): String {
++    val stem = raw.substringAfterLast('/').substringBeforeLast('.', raw.substringAfterLast('/'))
++    val compact = stem.lowercase().filter { it.isLetterOrDigit() }
++    return compact.ifEmpty { stem.lowercase().trim() } // symbol keys such as "-" or "="
++}
++
++/**
++ * Reads every picture behind [uris]: plain image files, and ZIP archives holding many of them.
++ * Runs off the main thread. Each picture is shrunk like a single custom icon, archives are streamed
++ * (never extracted to disk) and bounded in entry count and size so a hostile or huge ZIP cannot
++ * exhaust memory.
++ */
++internal fun readTouchIconPack(resolver: ContentResolver, uris: List<Uri>): TouchIconPack {
++    val found = LinkedHashMap<String, TouchIconPackEntry>()
++    var skipped = 0
++    var fromArchive = false
++    var totalBytes = 0L
++
++    fun add(name: String, bytes: ByteArray) {
++        val encoded = encodeTouchCustomIconBytes(bytes)
++        val key = normalizeIconName(name)
++        if (encoded == null || key.isEmpty() || found.containsKey(key)) skipped++
++        else found[key] = TouchIconPackEntry(name.substringBeforeLast('.', name), encoded)
++    }
++
++    for (uri in uris) {
++        val raw = runCatching { resolver.openInputStream(uri) }.getOrNull() ?: continue
++        runCatching {
++            BufferedInputStream(raw).use { input ->
++                input.mark(4)
++                val head = ByteArray(4)
++                val count = input.read(head)
++                input.reset()
++                val isZip = count == 4 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() &&
++                    head[2] == 3.toByte() && head[3] == 4.toByte()
++                if (!isZip) {
++                    val bytes = readBounded(input, PACK_MAX_ENTRY_BYTES)
++                    if (bytes == null) skipped++ else add(displayName(resolver, uri), bytes)
++                    return@use
++                }
++                fromArchive = true
++                ZipInputStream(input).use { zip ->
++                    var seen = 0
++                    while (true) {
++                        val entry = zip.nextEntry ?: break
++                        if (entry.isDirectory) continue
++                        val path = entry.name
++                        val file = path.substringAfterLast('/')
++                        if (file.startsWith(".") || path.contains("__MACOSX")) continue
++                        if (++seen > PACK_MAX_ENTRIES) { skipped++; break }
++                        if (file.substringAfterLast('.', "").lowercase() !in PACK_IMAGE_EXTENSIONS) { skipped++; continue }
++                        val bytes = readBounded(zip, PACK_MAX_ENTRY_BYTES)
++                        if (bytes == null) { skipped++; continue }
++                        totalBytes += bytes.size
++                        if (totalBytes > PACK_MAX_TOTAL_BYTES) { skipped++; break }
++                        add(file, bytes)
++                    }
++                }
++            }
++        }.onFailure { skipped++ }
++    }
++    return TouchIconPack(found.values.sortedBy { it.name.lowercase() }, skipped, fromArchive)
++}
++
++/** Reads to the end of [input] or the end of the current ZIP entry; null when it exceeds [limit]. */
++private fun readBounded(input: InputStream, limit: Int): ByteArray? {
++    val out = java.io.ByteArrayOutputStream()
++    val buffer = ByteArray(16 * 1024)
++    while (true) {
++        val count = input.read(buffer)
++        if (count < 0) break
++        if (out.size() + count > limit) return null
++        out.write(buffer, 0, count)
++    }
++    return out.toByteArray()
++}
++
++private fun displayName(resolver: ContentResolver, uri: Uri): String = runCatching {
++    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
++        if (cursor.moveToFirst()) cursor.getString(0) else null
++    }
++}.getOrNull() ?: uri.lastPathSegment.orEmpty().ifBlank { "icon" }
++
++/** A button an icon can be matched to, with every file name that means it. */
++internal data class TouchIconTarget(val appearanceKey: String, val names: Set<String>)
++
++/**
++ * The buttons of the layout being edited, in the input mode it is in: keyboard layouts match the
++ * keyboard buttons, gamepad layouts the gamepad ones. "x.png" must not land on both an X key and
++ * the X face button of a layout that does not use it.
++ */
++internal fun touchIconTargets(touch: AndroidTouchSettings): List<TouchIconTarget> {
++    fun names(vararg raw: String?): Set<String> =
++        raw.filterNotNull().map(::normalizeIconName).filter { it.isNotEmpty() }.toSet()
++    if (touch.keyboardModeEnabled) {
++        return touch.keyboardButtons.map { button ->
++            val option = keyboardButtonOption(button.actionId)
++            TouchIconTarget(button.appearanceKey(), names(option?.capLabel, option?.label, button.actionId))
++        } + TouchIconTarget(TOUCH_WASD_STICK_KEY, names("wasd"))
++    }
++    return touch.touchButtonAppearanceKeys().mapNotNull { key ->
++        val aliases = when (key) {
++            "◀" -> names("select", "back", "view")
++            "▶" -> names("start", "menu")
++            "↑" -> names("up", "dpadup")
++            "↓" -> names("down", "dpaddown")
++            "←" -> names("left", "dpadleft")
++            "→" -> names("right", "dpadright")
++            TOUCH_LEFT_STICK_KEY -> names("lstick", "leftstick", "leftanalog")
++            TOUCH_RIGHT_STICK_KEY -> names("rstick", "rightstick", "rightanalog")
++            TOUCH_DPAD_KEY -> names("dpad")
++            TOUCH_WASD_STICK_KEY -> return@mapNotNull null
++            else -> if (key.startsWith("keyboard_")) return@mapNotNull null else names(key)
++        }
++        TouchIconTarget(key, aliases)
++    }
++}
++
++/** appearance key -> the pack picture whose file name matches that button. */
++internal fun matchTouchIconPack(
++    entries: List<TouchIconPackEntry>,
++    targets: List<TouchIconTarget>,
++): Map<String, TouchIconPackEntry> {
++    val byName = entries.associateBy { normalizeIconName(it.name) }
++    val matches = LinkedHashMap<String, TouchIconPackEntry>()
++    for (target in targets) {
++        val hit = target.names.firstNotNullOfOrNull { byName[it] } ?: continue
++        matches[target.appearanceKey] = hit
++    }
++    return matches
++}
++
++/** Applies matched pictures the way picking one PNG does: full-colour picture, no frame, no text. */
++internal fun AndroidTouchSettings.withIconPackApplied(matches: Map<String, TouchIconPackEntry>): AndroidTouchSettings =
++    matches.entries.fold(this) { settings, (key, entry) ->
++        val old = settings.buttonAppearances[key] ?: TouchButtonAppearance()
++        val base = isTouchStickKey(key) || key == TOUCH_DPAD_KEY
++        settings.withButtonAppearance(
++            key,
++            old.copy(
++                customIconBase64 = entry.base64,
++                icon = null,
++                shape = if (base) old.shape else TouchButtonShape.None,
++                hideLabel = if (base) old.hideLabel else true,
++            ),
++        )
++    }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/TouchIconPackDialog.kt b/android/app/src/main/java/com/opencloudgaming/opennow/TouchIconPackDialog.kt
+new file mode 100644
+index 0000000..7522772
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/TouchIconPackDialog.kt
+@@ -0,0 +1,89 @@
++package com.opencloudgaming.opennow
++
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.heightIn
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.lazy.grid.GridCells
++import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
++import androidx.compose.foundation.lazy.grid.items
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++
++/**
++ * Shown after picking a ZIP or several pictures: tap one picture for the button being edited, or let
++ * every button whose name matches a file name (e.png -> E, lmb.png -> LMB) take its picture at once.
++ */
++@Composable
++internal fun TouchIconPackDialog(
++    pack: TouchIconPack,
++    matchCount: Int,
++    onPick: (TouchIconPackEntry) -> Unit,
++    onApplyMatching: () -> Unit,
++    onDismiss: () -> Unit,
++) {
++    AlertDialog(
++        onDismissRequest = onDismiss,
++        title = { Text(stringResource(R.string.touch_icon_pack_title, pack.entries.size)) },
++        text = {
++            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
++                Text(stringResource(R.string.touch_icon_pack_hint), style = MaterialTheme.typography.bodySmall)
++                if (pack.skipped > 0) {
++                    Text(stringResource(R.string.touch_icon_pack_skipped, pack.skipped), style = MaterialTheme.typography.bodySmall)
++                }
++                LazyVerticalGrid(
++                    columns = GridCells.Adaptive(72.dp),
++                    modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
++                    horizontalArrangement = Arrangement.spacedBy(8.dp),
++                    verticalArrangement = Arrangement.spacedBy(8.dp),
++                ) {
++                    items(pack.entries, key = { it.name }) { entry ->
++                        Column(
++                            Modifier.clip(RoundedCornerShape(10.dp)).clickable { onPick(entry) }.padding(4.dp),
++                            horizontalAlignment = Alignment.CenterHorizontally,
++                        ) {
++                            Box(
++                                Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.08f)),
++                                contentAlignment = Alignment.Center,
++                            ) {
++                                val bitmap = rememberTouchCustomIcon(entry.base64)
++                                if (bitmap != null) {
++                                    Image(bitmap = bitmap, contentDescription = entry.name,
++                                        modifier = Modifier.fillMaxSize().padding(4.dp), contentScale = ContentScale.Fit)
++                                }
++                            }
++                            Text(entry.name, style = MaterialTheme.typography.labelSmall, maxLines = 1,
++                                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
++                        }
++                    }
++                }
++            }
++        },
++        confirmButton = {
++            TextButton(enabled = matchCount > 0, onClick = onApplyMatching) {
++                Text(stringResource(R.string.touch_icon_pack_apply_matching, matchCount))
++            }
++        },
++        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
++    )
++}
+diff --git a/android/app/src/main/res/values-in/touch_icon_pack_strings.xml b/android/app/src/main/res/values-in/touch_icon_pack_strings.xml
+new file mode 100644
+index 0000000..59e31ba
+--- /dev/null
++++ b/android/app/src/main/res/values-in/touch_icon_pack_strings.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="touch_icon_pack_pick">Pilih PNG atau ZIP</string>
++    <string name="touch_icon_pack_title">Paket ikon (%1$d ikon)</string>
++    <string name="touch_icon_pack_hint">Ketuk satu ikon untuk tombol ini, atau pasang otomatis ke banyak tombol sekaligus sesuai nama file (e.png ke E, lmb.png ke LMB).</string>
++    <string name="touch_icon_pack_apply_matching">Pasang otomatis sesuai nama (%1$d)</string>
++    <string name="touch_icon_pack_updated">%1$d tombol diperbarui</string>
++    <string name="touch_icon_pack_skipped">%1$d file dilewati (bukan gambar yang bisa dipakai, duplikat, atau terlalu besar)</string>
++</resources>
+diff --git a/android/app/src/main/res/values/touch_icon_pack_strings.xml b/android/app/src/main/res/values/touch_icon_pack_strings.xml
+new file mode 100644
+index 0000000..74fc92c
+--- /dev/null
++++ b/android/app/src/main/res/values/touch_icon_pack_strings.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="touch_icon_pack_pick">Pick PNG or ZIP</string>
++    <string name="touch_icon_pack_title">Icon pack (%1$d icons)</string>
++    <string name="touch_icon_pack_hint">Tap an icon to use it for this button, or auto-assign by file name to many buttons at once (e.png goes to E, lmb.png to LMB).</string>
++    <string name="touch_icon_pack_apply_matching">Auto-assign by name (%1$d)</string>
++    <string name="touch_icon_pack_updated">%1$d buttons updated</string>
++    <string name="touch_icon_pack_skipped">%1$d files skipped (not a usable picture, duplicate, or too big)</string>
++</resources>
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/TouchIconPackTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/TouchIconPackTest.kt
+new file mode 100644
+index 0000000..a1f5bb2
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/TouchIconPackTest.kt
+@@ -0,0 +1,47 @@
++package com.opencloudgaming.opennow
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class TouchIconPackTest {
++    private fun entry(name: String) = TouchIconPackEntry(name, "b64-$name")
++
++    @Test
++    fun namesMeetRegardlessOfCaseExtensionAndSeparators() {
++        assertEquals("shift", normalizeIconName("Shift.png"))
++        assertEquals("shift", normalizeIconName("folder/SHIFT_.png"))
++        assertEquals("lmb", normalizeIconName("lmb"))
++        assertEquals("-", normalizeIconName("-.png"))
++    }
++
++    @Test
++    fun keyboardLayoutMatchesKeysAndMouseButtonsByFileName() {
++        val touch = AndroidTouchSettings(
++            keyboardModeEnabled = true,
++            keyboardButtons = listOf(
++                KeyboardOverlayButton("user_e", "letter_e"),
++                KeyboardOverlayButton("user_space", "space"),
++                KeyboardOverlayButton(DEFAULT_KEYBOARD_LMB_ID, "mouse_left"),
++                KeyboardOverlayButton("user_shift", "shift_left"),
++            ),
++        )
++        val matches = matchTouchIconPack(
++            listOf(entry("e"), entry("space"), entry("lmb"), entry("shift"), entry("m5")),
++            touchIconTargets(touch),
++        )
++        assertEquals("b64-e", matches["keyboard_custom_user_e"]?.base64)
++        assertEquals("b64-space", matches["keyboard_custom_user_space"]?.base64)
++        assertEquals("b64-lmb", matches["keyboard_lmb"]?.base64)
++        assertEquals("b64-shift", matches["keyboard_custom_user_shift"]?.base64)
++        assertEquals(4, matches.size) // m5 has no button, so it is simply left over
++    }
++
++    @Test
++    fun gamepadLayoutDoesNotTakeKeyboardLetters() {
++        val touch = AndroidTouchSettings(keyboardModeEnabled = false)
++        val matches = matchTouchIconPack(listOf(entry("x"), entry("e")), touchIconTargets(touch))
++        assertEquals("b64-x", matches["X"]?.base64)
++        assertNull(matches["keyboard_custom_user_e"])
++    }
++}
