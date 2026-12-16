@@ -1,0 +1,496 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+index 14fc2be..ef7b1bb 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+@@ -803,6 +803,10 @@ data class AppSettings(
+     val customProfileAvatarPath: String = "",
+     /** Tap to Start, then profile select, once per cold start. */
+     val ps5BootIntroEnabled: Boolean = true,
++    /** SteamID64, steamcommunity link or vanity name; resolved to a SteamID64 when the stats load. */
++    val steamIdInput: String = "",
++    /** Steam Web API key for the Discover Trophies/Playtime capsules. */
++    val steamWebApiKey: String = "",
+ )
+ 
+ internal const val MIN_GAME_CARD_SCALE = 0.75f
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
+index 30e41ca..ce0c3a9 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
+@@ -842,6 +842,7 @@ private fun AccountServicesSettingsPanel(state: OpenNowUiState, viewModel: OpenN
+             )
+         }
+         ProfileCustomizationCard(state = state, viewModel = viewModel)
++        SteamIntegrationCard(state = state, viewModel = viewModel)
+         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+             SettingsButton(onClick = { addAccountPromptOpen = true }, enabled = accountActionsEnabled, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.account_add)) }
+             OutlinedButton(onClick = viewModel::signOutCloudAccount, enabled = accountActionsEnabled, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.account_sign_out)) }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceHeroBackdrop.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceHeroBackdrop.kt
+new file mode 100644
+index 0000000..7ff5e55
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceHeroBackdrop.kt
+@@ -0,0 +1,78 @@
++package com.opencloudgaming.opennow
++
++import androidx.compose.animation.Crossfade
++import androidx.compose.animation.core.tween
++import androidx.compose.foundation.background
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clipToBounds
++import androidx.compose.ui.draw.drawWithCache
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.graphics.Brush
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.TransformOrigin
++import androidx.compose.ui.graphics.graphicsLayer
++
++private val HeroInk = Color(0xFF05070C)
++private const val HERO_ZOOM = 1.35f
++
++internal data class SpaceHeroArt(val url: String, val zoomed: Boolean)
++
++private fun String?.heroUrl(): String? = this?.trim()?.takeIf { it.startsWith("http") }
++
++/**
++ * Picks full-screen artwork that is not the tile's own cover. Prefers a different wide image
++ * (screenshot, banner); when the game only has the cover, returns it flagged [SpaceHeroArt.zoomed]
++ * so it is cropped into the top-right instead of repeating the tile.
++ */
++internal fun spaceHeroArt(game: GameInfo): SpaceHeroArt? {
++    val tileCover = game.tvBannerUrl.heroUrl() ?: game.screenshotUrl.heroUrl() ?: game.imageUrl.heroUrl()
++    val covers = setOfNotNull(tileCover, game.imageUrl.heroUrl(), game.tvCardImageUrl.heroUrl())
++    val different = (game.screenshotUrls.asSequence() +
++        sequenceOf(game.screenshotUrl, game.tvBannerUrl, game.imageUrl, game.tvCardImageUrl))
++        .mapNotNull { it.heroUrl() }
++        .firstOrNull { it !in covers }
++    return when {
++        different != null -> SpaceHeroArt(different, zoomed = false)
++        tileCover != null -> SpaceHeroArt(tileCover, zoomed = true)
++        else -> null
++    }
++}
++
++@Composable
++internal fun SpaceHeroBackdrop(art: SpaceHeroArt, reduceMotion: Boolean) {
++    val fast = LocalSpaceFastNavigation.current
++    Box(Modifier.fillMaxSize().clipToBounds().background(HeroInk)) {
++        Crossfade(art, animationSpec = tween(if (reduceMotion) 0 else if (fast) 80 else 480), label = "space-hero-backdrop") { current ->
++            Box(Modifier.fillMaxSize()) {
++                UrlImage(
++                    optimizedNvidiaImageUrl(current.url, width = 1280),
++                    Modifier.fillMaxSize().then(
++                        if (current.zoomed) Modifier.graphicsLayer {
++                            // Asymmetric crop on the upper right, so it cannot read as the tile's twin.
++                            transformOrigin = TransformOrigin(0.88f, 0.12f)
++                            scaleX = HERO_ZOOM
++                            scaleY = HERO_ZOOM
++                            translationX = size.width * 0.03f
++                            translationY = -size.height * 0.02f
++                        } else Modifier,
++                    ),
++                )
++                if (current.zoomed) Box(
++                    Modifier.fillMaxSize().drawWithCache {
++                        val vignette = Brush.radialGradient(
++                            listOf(Color.Transparent, HeroInk.copy(alpha = 0.6f)),
++                            center = Offset(size.width * 0.7f, size.height * 0.3f),
++                            radius = size.maxDimension * 0.85f,
++                        )
++                        onDrawBehind { drawRect(vignette) }
++                    },
++                )
++            }
++        }
++        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(HeroInk.copy(alpha = 0.55f), Color.Transparent))))
++        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(HeroInk.copy(alpha = 0.30f), Color.Transparent, HeroInk.copy(alpha = 0.78f)))))
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+index a6a22ce..62a40dc 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceUi.kt
+@@ -161,12 +161,12 @@ internal fun SpaceUiScreen(
+     val settingsEntryRequester = remember { FocusRequester() }
+     val reduceMotion = LocalReduceForegroundMotion.current
+     val context = LocalContext.current
+-    var backdropUrl by remember { mutableStateOf(game?.let { gameTvBannerImageUrl(context, it) }) }
++    var backdropArt by remember { mutableStateOf(game?.let { g -> gameTvBannerImageUrl(context, g)?.let { spaceHeroArt(g) } }) }
+     LaunchedEffect(game?.id, reduceMotion, discoverCatalog) {
+-        if (discoverCatalog && state.page == AppPage.Home) { backdropUrl = null; return@LaunchedEffect }
++        if (discoverCatalog && state.page == AppPage.Home) { backdropArt = null; return@LaunchedEffect }
+         // Let fast D-pad traversal settle before starting another full-width artwork request.
+         if (!reduceMotion) delay(100)
+-        backdropUrl = game?.let { gameTvBannerImageUrl(context, it) }
++        backdropArt = game?.let { g -> gameTvBannerImageUrl(context, g)?.let { spaceHeroArt(g) } }
+     }
+     val family = rememberPhysicalControllerFamily(enabled = true)
+     val keyboardNavigation = family != null || LocalInputModeManager.current.inputMode == InputMode.Keyboard
+@@ -266,7 +266,8 @@ internal fun SpaceUiScreen(
+         val iconNavigation = maxWidth < 600.dp && !portrait
+         val compactQueue = portrait || maxWidth < 700.dp
+         val inset = if (compact) 22.dp else if (portrait) 20.dp else 36.dp
+-        SpaceSceneBackdrop(backdropUrl.takeUnless { portrait || state.page == AppPage.Settings }, sharp = true)
++        val heroArt = backdropArt.takeUnless { portrait || state.page == AppPage.Settings }
++        if (heroArt != null) SpaceHeroBackdrop(heroArt, reduceMotion) else SpaceSceneBackdrop(null, sharp = true)
+         Column(Modifier.fillMaxSize().spaceCutoutPadding().padding(safeAreaPadding).testTag("space-scene-content")
+             .padding(horizontal = inset, vertical = if (compact) 10.dp else 20.dp)) {
+             Row(Modifier.fillMaxWidth().focusGroup().testTag("space-top-rail"), verticalAlignment = Alignment.CenterVertically,
+@@ -444,6 +445,11 @@ internal fun SpaceUiScreen(
+                     }
+                     if (keyboardNavigation && game != null) SpaceControllerHints(
+                         Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp))
++                    if (showHero && !portrait && game != null) {
++                        val steamStats = rememberSteamGameStats(state.settings, game).value
++                        SteamStatsCapsules(state.settings, steamStats, compact,
++                            Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = if (keyboardNavigation) 44.dp else 16.dp))
++                    }
+                     if (showSwitch && game != null) {
+                         val switchScope = rememberCoroutineScope()
+                         val switchGame: (Int) -> Unit = { delta ->
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SteamStats.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SteamStats.kt
+new file mode 100644
+index 0000000..4de5250
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SteamStats.kt
+@@ -0,0 +1,171 @@
++package com.opencloudgaming.opennow
++
++import org.json.JSONObject
++import java.io.IOException
++import java.net.HttpURLConnection
++import java.net.URL
++import java.net.URLEncoder
++import java.util.concurrent.ConcurrentHashMap
++
++/** Achievement and playtime numbers for one Steam game; a null field renders as "-". */
++internal data class SteamGameStats(val unlocked: Int?, val total: Int?, val playtimeMinutes: Int?)
++
++private val steamId64Regex = Regex("^\\d{17}$")
++private val steamProfilesUrlRegex = Regex("steamcommunity\\.com/profiles/(\\d{17})")
++private val steamVanityUrlRegex = Regex("steamcommunity\\.com/id/([^/?#\\s]+)")
++private val steamVanityPlainRegex = Regex("^[A-Za-z0-9_\\-]{2,64}$")
++private val steamAppUrlRegex = Regex("store\\.steampowered\\.com/app/(\\d+)")
++
++internal fun AppSettings.hasSteamCredentials(): Boolean =
++    steamIdInput.isNotBlank() && steamWebApiKey.isNotBlank()
++
++/** Steam app id from the game's Steam store link; null for games that are not sold on Steam. */
++internal fun steamAppIdOf(game: GameInfo): String? =
++    game.variants
++        .sortedByDescending { it.store.equals("STEAM", ignoreCase = true) }
++        .firstNotNullOfOrNull { variant ->
++            variant.storeUrl?.let { steamAppUrlRegex.find(it)?.groupValues?.get(1) }
++        }
++
++internal fun formatSteamPlaytime(minutes: Int?): String = when {
++    minutes == null -> "-"
++    minutes >= 60 -> "${minutes / 60}h"
++    else -> "${minutes}m"
++}
++
++/**
++ * Steam Web API client with an in-memory, per-process cache. Every function blocks: call them from
++ * Dispatchers.IO. Only definite answers are cached (success, or a rejection such as a private
++ * profile); network errors and rate limits are retried the next time the game is focused.
++ */
++internal object SteamStatsRepository {
++    private sealed interface Reply {
++        class Ok(val body: String) : Reply
++        object Rejected : Reply
++        object Unavailable : Reply
++    }
++
++    private class OwnedGames(val steamId: String, val minutesByApp: Map<Int, Int>)
++
++    private val vanityCache = ConcurrentHashMap<String, String>()
++    private val achievementCache = ConcurrentHashMap<String, IntArray>()
++    private val noAchievements = ConcurrentHashMap.newKeySet<String>()
++    private val ownedLock = Any()
++
++    @Volatile
++    private var owned: OwnedGames? = null
++
++    fun clear() {
++        vanityCache.clear()
++        achievementCache.clear()
++        noAchievements.clear()
++        owned = null
++    }
++
++    /** SteamID64 from a SteamID64, a steamcommunity profile link, or a vanity name. */
++    fun resolveSteamId(key: String, input: String): String? {
++        val text = input.trim().trimEnd('/')
++        if (steamId64Regex.matches(text)) return text
++        steamProfilesUrlRegex.find(text)?.let { return it.groupValues[1] }
++        val vanity = steamVanityUrlRegex.find(text)?.groupValues?.get(1)
++            ?: text.takeIf { steamVanityPlainRegex.matches(it) }
++            ?: return null
++        vanityCache[vanity]?.let { return it }
++        val reply = get(
++            "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1/?key=${enc(key)}&vanityurl=${enc(vanity)}",
++        ) as? Reply.Ok ?: return null
++        val response = runCatching { JSONObject(reply.body).optJSONObject("response") }.getOrNull() ?: return null
++        val id = response.optString("steamid").takeIf { response.optInt("success") == 1 && steamId64Regex.matches(it) }
++            ?: return null
++        vanityCache[vanity] = id
++        return id
++    }
++
++    fun load(key: String, idInput: String, appId: String?): SteamGameStats? {
++        val appNumber = appId?.toIntOrNull() ?: return SteamGameStats(null, null, null)
++        val steamId = resolveSteamId(key, idInput) ?: return null
++        val minutes = ownedGames(key, steamId)?.minutesByApp?.get(appNumber)
++        val progress = achievements(key, steamId, appNumber)
++        return SteamGameStats(progress?.get(0), progress?.get(1), minutes)
++    }
++
++    /** Fetched once per session; GetOwnedGames returns the whole library in one response. */
++    private fun ownedGames(key: String, steamId: String): OwnedGames? = synchronized(ownedLock) {
++        owned?.takeIf { it.steamId == steamId }?.let { return it }
++        val reply = get(
++            "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/" +
++                "?key=${enc(key)}&steamid=$steamId&include_played_free_games=true&format=json",
++        )
++        val minutes = when (reply) {
++            is Reply.Ok -> runCatching {
++                val games = JSONObject(reply.body).optJSONObject("response")?.optJSONArray("games")
++                buildMap<Int, Int> {
++                    if (games != null) for (index in 0 until games.length()) {
++                        val game = games.getJSONObject(index)
++                        put(game.getInt("appid"), game.optInt("playtime_forever"))
++                    }
++                }
++            }.getOrNull()
++            Reply.Rejected -> emptyMap<Int, Int>()
++            Reply.Unavailable -> null
++        } ?: return null
++        OwnedGames(steamId, minutes).also { owned = it }
++    }
++
++    /** Returns [unlocked, total], or null when the game has no achievements or they are not visible. */
++    private fun achievements(key: String, steamId: String, appId: Int): IntArray? {
++        val cacheKey = "$steamId:$appId"
++        achievementCache[cacheKey]?.let { return it }
++        if (cacheKey in noAchievements) return null
++        val reply = get(
++            "https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/" +
++                "?appid=$appId&key=${enc(key)}&steamid=$steamId",
++        )
++        return when (reply) {
++            Reply.Unavailable -> null
++            Reply.Rejected -> {
++                noAchievements.add(cacheKey)
++                null
++            }
++            is Reply.Ok -> {
++                val list = runCatching {
++                    JSONObject(reply.body).optJSONObject("playerstats")?.optJSONArray("achievements")
++                }.getOrNull()
++                if (list == null || list.length() == 0) {
++                    noAchievements.add(cacheKey)
++                    null
++                } else {
++                    var unlocked = 0
++                    for (index in 0 until list.length()) {
++                        if (list.optJSONObject(index)?.optInt("achieved") == 1) unlocked++
++                    }
++                    intArrayOf(unlocked, list.length()).also { achievementCache[cacheKey] = it }
++                }
++            }
++        }
++    }
++
++    private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
++
++    private fun get(url: String): Reply {
++        var connection: HttpURLConnection? = null
++        return try {
++            connection = (URL(url).openConnection() as HttpURLConnection).apply {
++                connectTimeout = 8_000
++                readTimeout = 8_000
++                requestMethod = "GET"
++                setRequestProperty("Accept", "application/json")
++            }
++            val code = connection.responseCode
++            when {
++                code in 200..299 -> Reply.Ok(connection.inputStream.bufferedReader().use { it.readText() })
++                code == 429 || code >= 500 -> Reply.Unavailable
++                else -> Reply.Rejected
++            }
++        } catch (_: IOException) {
++            Reply.Unavailable
++        } finally {
++            connection?.disconnect()
++        }
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SteamUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SteamUi.kt
+new file mode 100644
+index 0000000..5480b06
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SteamUi.kt
+@@ -0,0 +1,160 @@
++package com.opencloudgaming.opennow
++
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.outlined.EmojiEvents
++import androidx.compose.material.icons.outlined.Schedule
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.State
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.produceState
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.vector.ImageVector
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.input.PasswordVisualTransformation
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++
++private const val STEAM_STATS_DEBOUNCE_MS = 400L
++
++/** Stats for the focused game. Waits for the rail to settle, so fast scrolling issues no requests. */
++@Composable
++internal fun rememberSteamGameStats(settings: AppSettings, game: GameInfo?): State<SteamGameStats?> {
++    val key = settings.steamWebApiKey.trim()
++    val idInput = settings.steamIdInput.trim()
++    return produceState<SteamGameStats?>(null, game?.id, key, idInput) {
++        value = null
++        if (game == null || key.isBlank() || idInput.isBlank()) return@produceState
++        delay(STEAM_STATS_DEBOUNCE_MS)
++        value = withContext(Dispatchers.IO) {
++            runCatching { SteamStatsRepository.load(key, idInput, steamAppIdOf(game)) }.getOrNull()
++        }
++    }
++}
++
++/** Trophies and Playtime glass capsules for the bottom-right of the Discover screen. */
++@Composable
++internal fun SteamStatsCapsules(settings: AppSettings, stats: SteamGameStats?, compact: Boolean, modifier: Modifier = Modifier) {
++    if (!settings.hasSteamCredentials()) return
++    val unlocked = stats?.unlocked
++    val total = stats?.total
++    val trophies = if (unlocked != null && total != null && total > 0) "$unlocked / $total" else "-"
++    Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++        SteamCapsule(Icons.Outlined.EmojiEvents, "Trophies: $trophies", compact)
++        SteamCapsule(Icons.Outlined.Schedule, "Playtime: ${formatSteamPlaytime(stats?.playtimeMinutes)}", compact)
++    }
++}
++
++@Composable
++private fun SteamCapsule(icon: ImageVector, text: String, compact: Boolean) {
++    val shape = RoundedCornerShape(14.dp)
++    Row(
++        Modifier
++            .clip(shape)
++            .background(SpaceInk.copy(alpha = 0.62f))
++            .border(1.dp, SpaceWhite.copy(alpha = 0.14f), shape)
++            .padding(horizontal = if (compact) 12.dp else 18.dp, vertical = if (compact) 9.dp else 12.dp),
++        verticalAlignment = Alignment.CenterVertically,
++        horizontalArrangement = Arrangement.spacedBy(8.dp),
++    ) {
++        Icon(icon, contentDescription = null, tint = SpaceWhite.copy(alpha = 0.85f), modifier = Modifier.size(if (compact) 16.dp else 20.dp))
++        Text(text, color = SpaceWhite, fontSize = if (compact) 13.sp else 16.sp, maxLines = 1)
++    }
++}
++
++/** Settings > Account: Steam ID and Web API key used by the Discover capsules. */
++@Composable
++internal fun SteamIntegrationCard(state: OpenNowUiState, viewModel: OpenNowViewModel) {
++    val context = LocalContext.current
++    val scope = rememberCoroutineScope()
++    val settings = state.settings
++    var idInput by remember(settings.steamIdInput) { mutableStateOf(settings.steamIdInput) }
++    var apiKey by remember(settings.steamWebApiKey) { mutableStateOf(settings.steamWebApiKey) }
++    var status by remember { mutableStateOf<String?>(null) }
++    var busy by remember { mutableStateOf(false) }
++
++    fun save(id: String, key: String) {
++        SteamStatsRepository.clear()
++        viewModel.updateSettings(state.settings.copy(steamIdInput = id, steamWebApiKey = key))
++        if (id.isBlank() || key.isBlank()) {
++            status = if (id.isBlank() && key.isBlank()) "Steam stats turned off." else "Saved. Fill in both fields to show Steam stats."
++            return
++        }
++        busy = true
++        status = "Checking..."
++        scope.launch {
++            val resolved = withContext(Dispatchers.IO) { runCatching { SteamStatsRepository.resolveSteamId(key, id) }.getOrNull() }
++            busy = false
++            status = if (resolved != null) "Connected: SteamID64 $resolved" else "Saved, but that Steam ID could not be resolved. Check the ID and API key."
++        }
++    }
++
++    Surface(
++        modifier = Modifier.fillMaxWidth(),
++        shape = RoundedCornerShape(14.dp),
++        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.76f),
++    ) {
++        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++            Text("Steam Integration", color = SettingsText, fontWeight = FontWeight.SemiBold)
++            Text(
++                "Shows Trophies and Playtime on Discover for Steam games. Your Steam profile's Game details must be set to Public.",
++                color = SettingsTextMuted,
++                style = MaterialTheme.typography.bodySmall,
++            )
++            OutlinedTextField(
++                value = idInput,
++                onValueChange = { idInput = it },
++                singleLine = true,
++                label = { Text("SteamID64 / Custom ID") },
++                modifier = Modifier.fillMaxWidth(),
++            )
++            OutlinedTextField(
++                value = apiKey,
++                onValueChange = { apiKey = it },
++                singleLine = true,
++                visualTransformation = PasswordVisualTransformation(),
++                label = { Text("Steam Web API Key") },
++                modifier = Modifier.fillMaxWidth(),
++            )
++            TextButton(onClick = {
++                if (!openExternalUrl(context, "https://steamcommunity.com/dev/apikey")) {
++                    android.widget.Toast.makeText(context, context.getString(R.string.error_no_browser), android.widget.Toast.LENGTH_SHORT).show()
++                }
++            }) { Text("Get a key: steamcommunity.com/dev/apikey") }
++            status?.let { Text(it, color = SettingsTextMuted, style = MaterialTheme.typography.bodySmall) }
++            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
++                SettingsButton(onClick = { save(idInput.trim(), apiKey.trim()) }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Save") }
++                SettingsOutlinedButton(
++                    onClick = { idInput = ""; apiKey = ""; save("", "") },
++                    enabled = !busy,
++                    modifier = Modifier.weight(1f),
++                ) { Text("Clear") }
++            }
++        }
++    }
++}
