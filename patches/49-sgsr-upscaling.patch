@@ -1,0 +1,611 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+index 7558cbac..d313ead1 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+@@ -237,6 +237,8 @@ data class StreamSettings(
+     val streamSharpeningAmount: Float = 0.25f,
+     /** AMD FSR 1.0 upscaling on the GL render path; toggled live from the stream controls. */
+     val streamFsrEnabled: Boolean = false,
++    /** Snapdragon Game Super Resolution 1 upscaling on the GL render path; exclusive with FSR, toggled live from the stream controls. */
++    val streamSgsrEnabled: Boolean = false,
+     /** Lightweight motion-interpolation frame generation on the GL render path; toggled live from the stream controls. */
+     val streamFrameGenEnabled: Boolean = false,
+     /** How much of the estimated motion the in-between frame applies; 0 is a plain cross-fade. */
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+index 72c9ff3a..907d5935 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+@@ -1116,7 +1116,18 @@ private fun SettingsContent(
+                             checked = settings.stream.streamFsrEnabled,
+                             description = stringResource(R.string.settings_stream_fsr_desc),
+                         ) {
+-                            viewModel.updateStreamSettings { s -> s.copy(streamFsrEnabled = it) }
++                            viewModel.updateStreamSettings { s ->
++                                s.copy(streamFsrEnabled = it, streamSgsrEnabled = if (it) false else s.streamSgsrEnabled)
++                            }
++                        }
++                        SettingSwitch(
++                            label = stringResource(R.string.stream_panel_sgsr),
++                            checked = settings.stream.streamSgsrEnabled,
++                            description = stringResource(R.string.settings_stream_sgsr_desc),
++                        ) {
++                            viewModel.updateStreamSettings { s ->
++                                s.copy(streamSgsrEnabled = it, streamFsrEnabled = if (it) false else s.streamFsrEnabled)
++                            }
+                         }
+                     }
+                     SettingSwitch(
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt
+index 368c2203..857ea0ca 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt
+@@ -64,6 +64,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
+ import androidx.compose.material.icons.rounded.Fullscreen
+ import androidx.compose.material.icons.rounded.FullscreenExit
+ import androidx.compose.material.icons.rounded.AutoAwesome
++import androidx.compose.material.icons.rounded.HighQuality
+ import androidx.compose.material.icons.rounded.AspectRatio
+ import androidx.compose.material.icons.rounded.BugReport
+ import androidx.compose.material.icons.rounded.FiberManualRecord
+@@ -822,6 +823,7 @@ internal fun StreamControlsPanel(
+     onMouseDirectClickToggle: () -> Unit,
+     onSharpeningToggle: () -> Unit,
+     onFsrToggle: () -> Unit = {},
++    onSgsrToggle: () -> Unit = {},
+     sessionDataUsage: SessionDataUsage = SessionDataUsage(),
+     onFrameGenToggle: () -> Unit = {},
+     onFrameGenStrengthChange: (Float) -> Unit = {},
+@@ -1082,6 +1084,19 @@ internal fun StreamControlsPanel(
+                             value = onOffLabel(settings.stream.streamFsrEnabled),
+                         )
+                     }
++                    // SGSR (Snapdragon Game Super Resolution) is a per-frame flag too; the toggle keeps it exclusive with FSR.
++                    if (!settings.stream.hdrEnabled) cardItem {
++                        ControlSwitchRow(
++                            label = stringResource(R.string.stream_panel_sgsr),
++                            leadingIcon = Icons.Rounded.HighQuality,
++                            checked = settings.stream.streamSgsrEnabled,
++                            onCheckedChange = {
++                                onButtonTone()
++                                onSgsrToggle()
++                            },
++                            value = onOffLabel(settings.stream.streamSgsrEnabled),
++                        )
++                    }
+                     // Frame generation is a per-frame flag on the render thread too: no restart.
+                     if (!settings.stream.hdrEnabled) cardItem {
+                         ControlSwitchRow(
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
+index 03676465..a4bdc6ce 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
+@@ -275,6 +275,7 @@ internal fun StreamScreen(
+         streamSharpeningEnabled = launchStreamSettings.streamSharpeningEnabled && state.settings.stream.streamSharpeningEnabled,
+         streamSharpeningAmount = state.settings.stream.streamSharpeningAmount,
+         streamFsrEnabled = state.settings.stream.streamFsrEnabled,
++        streamSgsrEnabled = state.settings.stream.streamSgsrEnabled,
+         streamFrameGenEnabled = state.settings.stream.streamFrameGenEnabled,
+         streamFrameGenStrength = state.settings.stream.streamFrameGenStrength,
+         mouseScrollSensitivity = state.settings.stream.mouseScrollSensitivity,
+@@ -1442,7 +1443,18 @@ internal fun StreamScreen(
+                     sessionDataUsage = sessionDataUsage,
+                     onFsrToggle = {
+                         viewModel.updateStreamSettings { settings ->
+-                            settings.copy(streamFsrEnabled = !settings.streamFsrEnabled)
++                            settings.copy(
++                                streamFsrEnabled = !settings.streamFsrEnabled,
++                                streamSgsrEnabled = if (!settings.streamFsrEnabled) false else settings.streamSgsrEnabled,
++                            )
++                        }
++                    },
++                    onSgsrToggle = {
++                        viewModel.updateStreamSettings { settings ->
++                            settings.copy(
++                                streamSgsrEnabled = !settings.streamSgsrEnabled,
++                                streamFsrEnabled = if (!settings.streamSgsrEnabled) false else settings.streamFsrEnabled,
++                            )
+                         }
+                     },
+                     onFrameGenToggle = {
+@@ -1789,6 +1801,7 @@ private fun StreamVideoSurface(
+         settings.streamSharpeningEnabled,
+         settings.streamSharpeningAmount,
+         settings.streamFsrEnabled,
++        settings.streamSgsrEnabled,
+         settings.streamFrameGenEnabled,
+         settings.streamFrameGenStrength,
+         stretchToFit,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt
+index 749d15b5..42e3f9fb 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt
+@@ -26,6 +26,8 @@ internal fun streamSharpnessShaderStrength(enabled: Boolean, amount: Float): Flo
+ private const val STREAM_SHARPNESS_MAX_SHADER_STRENGTH = 0.28f
+ private const val FSR_MAX_FAILURES = 3
+ private const val FSR_RETRY_DELAY_NANOS = 1_000_000_000L
++private const val SGSR_MAX_FAILURES = 3
++private const val SGSR_RETRY_DELAY_NANOS = 1_000_000_000L
+ private const val FRAME_GEN_MAX_FAILURES = 3
+ private const val FRAME_GEN_RETRY_DELAY_NANOS = 1_000_000_000L
+ private const val FRAME_GEN_REFRESH_CHECK_NANOS = 1_000_000_000L
+@@ -78,6 +80,37 @@ internal class StreamSharpnessGlDrawer : RendererCommon.GlDrawer {
+         }
+     }
+ 
++    /**
++     * Snapdragon Game Super Resolution 1 upscaling. A per-frame flag like [fsrEnabled]: flipping it
++     * never touches the surface, decoder or transport. The UI keeps it exclusive with FSR.
++     */
++    @Volatile
++    var sgsrEnabled: Boolean = false
++    private var sgsr: StreamSgsrPipeline? = null
++    private var sgsrFailed = false
++    private var sgsrFailures = 0
++    private var sgsrRetryAtNanos = 0L
++
++    private inline fun trySgsr(draw: (StreamSgsrPipeline) -> Boolean): Boolean {
++        if (!sgsrEnabled || sgsrFailed) return false
++        if (sgsrRetryAtNanos != 0L && System.nanoTime() < sgsrRetryAtNanos) return false
++        return try {
++            draw(sgsr ?: StreamSgsrPipeline().also { sgsr = it })
++        } catch (error: RuntimeException) {
++            sgsrFailures++
++            NativeInputDiagnostics.add("SGSR GL error #$sgsrFailures: ${error.message}")
++            runCatching { sgsr?.release() }
++            sgsr = null
++            if (sgsrFailures >= SGSR_MAX_FAILURES) {
++                sgsrFailed = true
++                NativeInputDiagnostics.add("SGSR disabled for this session after repeated GL errors")
++            } else {
++                sgsrRetryAtNanos = System.nanoTime() + SGSR_RETRY_DELAY_NANOS
++            }
++            false
++        }
++    }
++
+     /**
+      * Frame generation: an in-between frame is presented ahead of every real frame while the
+      * display can show two frames per stream frame. A per-frame flag like FSR, so toggling it is
+@@ -314,6 +347,11 @@ internal class StreamSharpnessGlDrawer : RendererCommon.GlDrawer {
+                     viewportWidth, viewportHeight, StreamFsrPipeline.DEFAULT_RCAS_SHARPNESS_STOPS)
+             }
+         ) return
++        if (trySgsr {
++                it.drawOes(oesTextureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY,
++                    viewportWidth, viewportHeight)
++            }
++        ) return
+         val strength = amount
+         if (!streamSharpnessShaderActive(strength)) {
+             passthroughDrawer.drawOes(
+@@ -365,6 +403,11 @@ internal class StreamSharpnessGlDrawer : RendererCommon.GlDrawer {
+                     viewportWidth, viewportHeight, StreamFsrPipeline.DEFAULT_RCAS_SHARPNESS_STOPS)
+             }
+         ) return
++        if (trySgsr {
++                it.drawRgb(textureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY,
++                    viewportWidth, viewportHeight)
++            }
++        ) return
+         val strength = amount
+         if (!streamSharpnessShaderActive(strength)) {
+             passthroughDrawer.drawRgb(
+@@ -442,6 +485,8 @@ internal class StreamSharpnessGlDrawer : RendererCommon.GlDrawer {
+         runCatching { resetFramePacing() }
+         runCatching { fsr?.release() }
+         fsr = null
++        runCatching { sgsr?.release() }
++        sgsr = null
+         runCatching { frameGen?.release() }
+         frameGen = null
+         passthroughDrawer.release()
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamSgsr.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamSgsr.kt
+new file mode 100644
+index 00000000..66d21ced
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamSgsr.kt
+@@ -0,0 +1,315 @@
++package com.opencloudgaming.opennow
++
++import android.opengl.GLES11Ext
++import android.opengl.GLES20
++import org.webrtc.GlShader
++import org.webrtc.GlUtil
++import java.nio.FloatBuffer
++
++/*
++ * Snapdragon Game Super Resolution 1 (SGSR 1), single pass, on the WebRTC render thread.
++ *
++ * The shader is Qualcomm's sgsr1_shader_mobile.frag (operation mode RGBA, default edge threshold and
++ * sharpness), ported from GLSL ES 3.00 to GLSL ES 1.00 because WebRTC's GL context is an ES 2.0
++ * context: textureGather is emulated with plain taps, and the frame is read through the texture
++ * matrix so the external OES and RGB texture paths both work.
++ *
++ * Copyright (c) 2023, Qualcomm Innovation Center, Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without modification, are permitted
++ * provided that the following conditions are met:
++ *
++ * 1. Redistributions of source code must retain the above copyright notice, this list of
++ *    conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright notice, this list of
++ *    conditions and the following disclaimer in the documentation and/or other materials provided
++ *    with the distribution.
++ * 3. Neither the name of the copyright holder nor the names of its contributors may be used to
++ *    endorse or promote products derived from this software without specific prior written
++ *    permission.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
++ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++ * POSSIBILITY OF SUCH DAMAGE.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++/** SGSR is mutually exclusive with FSR in the UI; both need the display-sized GL surface. */
++internal val StreamSettings.streamGlUpscalerEnabled: Boolean
++    get() = streamFsrEnabled || streamSgsrEnabled
++
++internal class StreamSgsrPipeline {
++    private val vertexBuffer: FloatBuffer = GlUtil.createFloatBuffer(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
++    private val textureBuffer: FloatBuffer = GlUtil.createFloatBuffer(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f))
++    private var oesProgram: SgsrProgram? = null
++    private var rgbProgram: SgsrProgram? = null
++    private var checkedFrames = 0
++    private var staleErrorsDrained = false
++    private var active = false
++
++    /**
++     * Returns false when there is nothing to upscale (no size yet, or the screen is not meaningfully
++     * larger than the stream); the caller then draws the plain frame.
++     */
++    fun drawOes(
++        textureId: Int, texMatrix: FloatArray, frameWidth: Int, frameHeight: Int,
++        viewportX: Int, viewportY: Int, viewportWidth: Int, viewportHeight: Int,
++    ): Boolean {
++        if (!shouldUpscale(frameWidth, frameHeight, viewportWidth, viewportHeight)) return false
++        val program = oesProgram ?: SgsrProgram(SGSR_OES_FRAGMENT_SHADER).also { oesProgram = it }
++        draw(program, GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId, texMatrix, frameWidth, frameHeight,
++            viewportX, viewportY, viewportWidth, viewportHeight)
++        return true
++    }
++
++    fun drawRgb(
++        textureId: Int, texMatrix: FloatArray, frameWidth: Int, frameHeight: Int,
++        viewportX: Int, viewportY: Int, viewportWidth: Int, viewportHeight: Int,
++    ): Boolean {
++        if (!shouldUpscale(frameWidth, frameHeight, viewportWidth, viewportHeight)) return false
++        val program = rgbProgram ?: SgsrProgram(SGSR_RGB_FRAGMENT_SHADER).also { rgbProgram = it }
++        draw(program, GLES20.GL_TEXTURE_2D, textureId, texMatrix, frameWidth, frameHeight,
++            viewportX, viewportY, viewportWidth, viewportHeight)
++        return true
++    }
++
++    /**
++     * SGSR is an upscaler: below a real upscale it only adds cost. The two thresholds differ so a
++     * stream hovering around the limit (adaptive resolution, layout rounding) does not flicker.
++     */
++    private fun shouldUpscale(frameWidth: Int, frameHeight: Int, viewportWidth: Int, viewportHeight: Int): Boolean {
++        if (frameWidth <= 0 || frameHeight <= 0 || viewportWidth <= 0 || viewportHeight <= 0) return false
++        val ratio = viewportWidth.toDouble() * viewportHeight / (frameWidth.toDouble() * frameHeight)
++        val next = if (active) ratio >= SGSR_KEEP_PIXEL_RATIO else ratio >= SGSR_START_PIXEL_RATIO
++        if (next != active) {
++            active = next
++            NativeInputDiagnostics.add(
++                "SGSR ${if (next) "on" else "idle (no upscale)"} frame=${frameWidth}x$frameHeight view=${viewportWidth}x$viewportHeight",
++            )
++        }
++        return next
++    }
++
++    private fun draw(
++        program: SgsrProgram, textureTarget: Int, textureId: Int, texMatrix: FloatArray,
++        frameWidth: Int, frameHeight: Int,
++        viewportX: Int, viewportY: Int, viewportWidth: Int, viewportHeight: Int,
++    ) {
++        if (!staleErrorsDrained) {
++            // Errors left by earlier GL work on this thread must not be blamed on SGSR.
++            staleErrorsDrained = true
++            var guard = 0
++            while (guard < 16 && GLES20.glGetError() != GLES20.GL_NO_ERROR) guard++
++        }
++        GLES20.glViewport(viewportX, viewportY, viewportWidth, viewportHeight)
++        program.draw(textureTarget, textureId, texMatrix, frameWidth, frameHeight, vertexBuffer, textureBuffer)
++        // glGetError can stall the GPU pipeline on some drivers: verify only the first frames.
++        if (checkedFrames < 8) {
++            checkedFrames++
++            GlUtil.checkNoGLES2Error("StreamSgsrPipeline.draw")
++        }
++    }
++
++    fun release() {
++        oesProgram?.release()
++        rgbProgram?.release()
++        oesProgram = null
++        rgbProgram = null
++        checkedFrames = 0
++        staleErrorsDrained = false
++        active = false
++    }
++
++    private class SgsrProgram(fragmentShader: String) {
++        private val shader = GlShader(VERTEX_SHADER, fragmentShader)
++        private val uvToTexLocation = shader.getUniformLocation("uv_to_tex")
++        private val texOffsetLocation = shader.getUniformLocation("tex_off")
++        private val viewportInfoLocation = shader.getUniformLocation("vp")
++        private val uvToTex = FloatArray(4)
++        private val positionLocation = shader.getAttribLocation("in_pos")
++        private val coordinateLocation = shader.getAttribLocation("in_tc")
++
++        init {
++            shader.useProgram()
++            GLES20.glUniform1i(shader.getUniformLocation("tex"), 0)
++        }
++
++        fun draw(
++            textureTarget: Int, textureId: Int, texMatrix: FloatArray, frameWidth: Int, frameHeight: Int,
++            vertexBuffer: FloatBuffer, textureBuffer: FloatBuffer,
++        ) {
++            shader.useProgram()
++            GLES20.glEnableVertexAttribArray(positionLocation)
++            GLES20.glVertexAttribPointer(positionLocation, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
++            GLES20.glEnableVertexAttribArray(coordinateLocation)
++            GLES20.glVertexAttribPointer(coordinateLocation, 2, GLES20.GL_FLOAT, false, 0, textureBuffer)
++            // Column-major: x' = m0*u + m4*v + m12, y' = m1*u + m5*v + m13.
++            uvToTex[0] = texMatrix[0]
++            uvToTex[1] = texMatrix[1]
++            uvToTex[2] = texMatrix[4]
++            uvToTex[3] = texMatrix[5]
++            GLES20.glUniformMatrix2fv(uvToTexLocation, 1, false, uvToTex, 0)
++            GLES20.glUniform2f(texOffsetLocation, texMatrix[12], texMatrix[13])
++            GLES20.glUniform4f(
++                viewportInfoLocation,
++                1f / frameWidth, 1f / frameHeight, frameWidth.toFloat(), frameHeight.toFloat(),
++            )
++            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
++            GLES20.glBindTexture(textureTarget, textureId)
++            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
++            GLES20.glBindTexture(textureTarget, 0)
++        }
++
++        fun release() = shader.release()
++    }
++
++    internal companion object {
++        /** Pixel-count ratio (screen / frame) from which SGSR runs, and below which it stops again. */
++        private const val SGSR_START_PIXEL_RATIO = 1.15
++        private const val SGSR_KEEP_PIXEL_RATIO = 1.05
++
++        private const val VERTEX_SHADER = """
++            attribute vec4 in_pos;
++            attribute vec2 in_tc;
++            varying vec2 uv;
++            void main() {
++              gl_Position = in_pos;
++              uv = in_tc;
++            }
++        """
++
++        private const val SGSR_PRECISION = """
++            #ifdef GL_FRAGMENT_PRECISION_HIGH
++            precision highp float;
++            #else
++            precision mediump float;
++            #endif
++        """
++
++        private const val SGSR_BODY = """
++            uniform mat2 uv_to_tex;
++            uniform vec2 tex_off;
++            // xy = 1 / frame size, zw = frame size, both in texels of the decoded frame.
++            uniform vec4 vp;
++            varying vec2 uv;
++
++            // `p` is a position in the displayed frame (0..1, y up); uv_to_tex and tex_off fold the
++            // frame's texture matrix in, so flips, crops and decoder padding keep working.
++            vec3 tapRgb(vec2 p) {
++              vec2 q = clamp(p, 0.5 * vp.xy, 1.0 - 0.5 * vp.xy);
++              return sampleSrc(uv_to_tex * q + tex_off);
++            }
++
++            float tapG(vec2 p) {
++              return tapRgb(p).g;
++            }
++
++            // GLES 2.0 has no textureGather. This returns what textureGather(tex, coord, 1) returns:
++            // the green channel of the 2x2 texel footprint around coord, ordered
++            // (i0,j1) (i1,j1) (i1,j0) (i0,j0).
++            vec4 gatherG(vec2 coord) {
++              vec2 base = (floor(coord * vp.zw - 0.5) + 0.5) * vp.xy;
++              return vec4(
++                tapG(base + vec2(0.0, vp.y)),
++                tapG(base + vp.xy),
++                tapG(base + vec2(vp.x, 0.0)),
++                tapG(base));
++            }
++
++            float fastLanczos2(float x) {
++              float wA = x - 4.0;
++              float wB = x * wA - wA;
++              wA *= wA;
++              return wB * wA;
++            }
++
++            vec2 weightY(float dx, float dy, float c, float std) {
++              float x = ((dx * dx) + (dy * dy)) * 0.55 + clamp(abs(c) * std, 0.0, 1.0);
++              float w = fastLanczos2(x);
++              return vec2(w, w * c);
++            }
++
++            void main() {
++              const float edgeThreshold = 8.0 / 255.0;
++              const float edgeSharpness = 2.0;
++
++              vec3 color = tapRgb(uv);
++
++              vec2 imgCoord = (uv * vp.zw) + vec2(-0.5, 0.5);
++              vec2 imgCoordPixel = floor(imgCoord);
++              vec2 coord = imgCoordPixel * vp.xy;
++              vec2 pl = imgCoord - imgCoordPixel;
++              vec4 left = gatherG(coord);
++
++              float edgeVote = abs(left.z - left.y) + abs(color.g - left.y) + abs(color.g - left.z);
++              if (edgeVote > edgeThreshold) {
++                coord.x += vp.x;
++
++                vec4 right = gatherG(coord + vec2(vp.x, 0.0));
++                vec4 upDown;
++                upDown.xy = gatherG(coord + vec2(0.0, -vp.y)).wz;
++                upDown.zw = gatherG(coord + vec2(0.0, vp.y)).yx;
++
++                float mean = (left.y + left.z + right.x + right.w) * 0.25;
++                left = left - vec4(mean);
++                right = right - vec4(mean);
++                upDown = upDown - vec4(mean);
++                float centerY = color.g - mean;
++
++                float sum = abs(left.x) + abs(left.y) + abs(left.z) + abs(left.w)
++                          + abs(right.x) + abs(right.y) + abs(right.z) + abs(right.w)
++                          + abs(upDown.x) + abs(upDown.y) + abs(upDown.z) + abs(upDown.w);
++                float std = 2.181818 / sum;
++
++                vec2 aWY = weightY(pl.x, pl.y + 1.0, upDown.x, std);
++                aWY += weightY(pl.x - 1.0, pl.y + 1.0, upDown.y, std);
++                aWY += weightY(pl.x - 1.0, pl.y - 2.0, upDown.z, std);
++                aWY += weightY(pl.x, pl.y - 2.0, upDown.w, std);
++                aWY += weightY(pl.x + 1.0, pl.y - 1.0, left.x, std);
++                aWY += weightY(pl.x, pl.y - 1.0, left.y, std);
++                aWY += weightY(pl.x, pl.y, left.z, std);
++                aWY += weightY(pl.x + 1.0, pl.y, left.w, std);
++                aWY += weightY(pl.x - 1.0, pl.y - 1.0, right.x, std);
++                aWY += weightY(pl.x - 2.0, pl.y - 1.0, right.y, std);
++                aWY += weightY(pl.x - 2.0, pl.y, right.z, std);
++                aWY += weightY(pl.x - 1.0, pl.y, right.w, std);
++
++                float finalY = aWY.y / aWY.x;
++
++                float maxY = max(max(left.y, left.z), max(right.x, right.w));
++                float minY = min(min(left.y, left.z), min(right.x, right.w));
++                finalY = clamp(edgeSharpness * finalY, minY, maxY);
++
++                // Smooth high-contrast input.
++                float deltaY = clamp(finalY - centerY, -23.0 / 255.0, 23.0 / 255.0);
++                color = clamp(color + vec3(deltaY), 0.0, 1.0);
++              }
++
++              gl_FragColor = vec4(color, 1.0);
++            }
++        """
++
++        private const val SGSR_OES_FRAGMENT_SHADER = """
++            #extension GL_OES_EGL_image_external : require
++        """ + SGSR_PRECISION + """
++            uniform samplerExternalOES tex;
++            vec3 sampleSrc(vec2 pos) {
++              return texture2D(tex, pos).rgb;
++            }
++        """ + SGSR_BODY
++
++        private const val SGSR_RGB_FRAGMENT_SHADER = SGSR_PRECISION + """
++            uniform sampler2D tex;
++            vec3 sampleSrc(vec2 pos) {
++              return texture2D(tex, pos).rgb;
++            }
++        """ + SGSR_BODY
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamSurfaceDecoderPolicy.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamSurfaceDecoderPolicy.kt
+index bbbf4615..3487e0c5 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamSurfaceDecoderPolicy.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamSurfaceDecoderPolicy.kt
+@@ -13,7 +13,7 @@ internal fun shouldPreferDirectSdrSurface(
+         defaultStreamVideoOutput(playStoreRelease)
+     } else settings.videoOutput
+     return output == StreamVideoOutput.MediaCodecSurface && !settings.hdrEnabled &&
+-        !settings.usesTenBitStreamProfile() && !settings.streamFsrEnabled && !settings.streamFrameGenEnabled && !streamSharpnessShaderActive(
++        !settings.usesTenBitStreamProfile() && !settings.streamGlUpscalerEnabled && !settings.streamFrameGenEnabled && !streamSharpnessShaderActive(
+             streamSharpnessShaderStrength(settings.streamSharpeningEnabled, settings.streamSharpeningAmount),
+         )
+ }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt
+index 55227762..d5180f96 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt
+@@ -691,7 +691,7 @@ class NativeStreamClient(
+                 viewWidth = displayMetrics.widthPixels,
+                 viewHeight = displayMetrics.heightPixels,
+             )
+-            nativeResolutionSurface = settings.streamFsrEnabled && !settings.hdrEnabled
++            nativeResolutionSurface = settings.streamGlUpscalerEnabled && !settings.hdrEnabled
+             val decodedResolutionTracker = DecodedResolutionTracker()
+             val rendererEvents = object : RendererCommon.RendererEvents {
+                 override fun onFirstFrameRendered() {
+@@ -771,6 +771,7 @@ class NativeStreamClient(
+                 )
+             }
+             sharpnessDrawer.fsrEnabled = settings.streamFsrEnabled && !settings.hdrEnabled
++            sharpnessDrawer.sgsrEnabled = settings.streamSgsrEnabled && !settings.streamFsrEnabled && !settings.hdrEnabled
+             sharpnessDrawer.frameGenEnabled = settings.streamFrameGenEnabled && !settings.hdrEnabled
+             sharpnessDrawer.frameGenStrength = settings.streamFrameGenStrength
+             sharpnessDrawer.displayRefreshProvider = { rendererView.display?.refreshRate ?: 0f }
+@@ -875,6 +876,7 @@ class NativeStreamClient(
+             streamSharpeningEnabled = settings.streamSharpeningEnabled,
+             streamSharpeningAmount = settings.streamSharpeningAmount,
+             streamFsrEnabled = settings.streamFsrEnabled,
++            streamSgsrEnabled = settings.streamSgsrEnabled,
+             streamFrameGenEnabled = settings.streamFrameGenEnabled,
+             streamFrameGenStrength = settings.streamFrameGenStrength,
+             mouseScrollSensitivity = settings.mouseScrollSensitivity,
+@@ -882,16 +884,18 @@ class NativeStreamClient(
+         if (updatedSettings == this.settings) return
+         this.settings = updatedSettings
+         val fsrOn = updatedSettings.streamFsrEnabled && !updatedSettings.hdrEnabled
+-        if (fsrOn) {
++        val sgsrOn = updatedSettings.streamSgsrEnabled && !updatedSettings.streamFsrEnabled && !updatedSettings.hdrEnabled
++        if (fsrOn || sgsrOn) {
+             // Only needed the first time: after that the GL path and the display-sized Surface are
+             // already in place and FSR is a per-frame flag on the render thread.
+-            renderer?.requestTextureOutput("FSR needs texture frames")
++            renderer?.requestTextureOutput("FSR/SGSR needs texture frames")
+             if (!nativeResolutionSurface) {
+                 nativeResolutionSurface = true
+                 renderer?.setEnableHardwareScaler(false)
+             }
+         }
+         rendererSharpnessDrawer?.fsrEnabled = fsrOn
++        rendererSharpnessDrawer?.sgsrEnabled = sgsrOn
+         val frameGenOn = updatedSettings.streamFrameGenEnabled && !updatedSettings.hdrEnabled
+         if (frameGenOn) renderer?.requestTextureOutput("frame generation needs texture frames")
+         rendererSharpnessDrawer?.frameGenEnabled = frameGenOn
+diff --git a/android/app/src/main/res/values-in/strings.xml b/android/app/src/main/res/values-in/strings.xml
+index b5783028..dfe8665b 100644
+--- a/android/app/src/main/res/values-in/strings.xml
++++ b/android/app/src/main/res/values-in/strings.xml
+@@ -1576,6 +1576,8 @@
+     <string name="stream_panel_frame_gen_desc">Menambah frame di antara frame asli supaya gerakan lebih halus. Butuh layar minimal dua kali lebih cepat dari stream (120 Hz untuk 60 FPS) dan menambah sekitar satu frame delay.</string>
+     <string name="stream_panel_frame_gen_strength">Kekuatan gerak</string>
+     <string name="settings_stream_fsr_desc">Menaikkan resolusi stream ke resolusi layar dengan AMD FidelityFX Super Resolution 1.0 (upscaling adaptif tepi plus penajaman). Bisa dihidupkan dan dimatikan langsung saat streaming. Memakai GPU, jadi bisa menambah panas dan konsumsi baterai.</string>
++    <string name="stream_panel_sgsr">Upscaling Snapdragon SGSR</string>
++    <string name="settings_stream_sgsr_desc">Menaikkan resolusi stream ke resolusi layar dengan Qualcomm Snapdragon Game Super Resolution 1, upscaler satu pass yang lebih ringan dari FSR. Hanya aktif kalau layar lebih besar dari stream, dan otomatis dimatikan saat FSR dihidupkan. Bisa dihidupkan dan dimatikan langsung saat streaming.</string>
+     <string name="space_launch_eta_estimating">Memperkirakan waktu tunggu…</string>
+     <string name="space_launch_eta_under_minute">Perkiraan tunggu: kurang dari 1 menit</string>
+     <string name="space_launch_eta_minutes">Perkiraan tunggu: sekitar %1$d menit</string>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index f2662b37..c58ace9f 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1130,6 +1130,8 @@
+     <string name="stream_panel_frame_gen_desc">Adds in-between frames for smoother motion. Needs a display at least twice as fast as the stream (120 Hz for 60 FPS) and adds about one frame of delay.</string>
+     <string name="stream_panel_frame_gen_strength">Motion strength</string>
+     <string name="settings_stream_fsr_desc">Upscales the stream to your screen resolution with AMD FidelityFX Super Resolution 1.0 (edge-adaptive upscaling plus sharpening). Can be switched on and off live while streaming. Uses the GPU, so it may add heat and battery use.</string>
++    <string name="stream_panel_sgsr">Snapdragon SGSR upscaling</string>
++    <string name="settings_stream_sgsr_desc">Upscales the stream to your screen resolution with Qualcomm Snapdragon Game Super Resolution 1, a lighter single-pass upscaler than FSR. Only runs when your screen is larger than the stream, and is switched off automatically when FSR is turned on. Can be switched on and off live while streaming.</string>
+     <string name="stream_panel_data_usage">Data usage</string>
+     <string name="stream_panel_data_usage_session">This session</string>
+     <string name="stream_panel_data_usage_wifi">Wi-Fi</string>
