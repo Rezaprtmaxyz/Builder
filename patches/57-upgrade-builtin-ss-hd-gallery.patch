@@ -1,0 +1,654 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/LocalScreenshotViewer.kt b/android/app/src/main/java/com/opencloudgaming/opennow/LocalScreenshotViewer.kt
+new file mode 100644
+index 0000000..a24327a
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/LocalScreenshotViewer.kt
+@@ -0,0 +1,78 @@
++package com.opencloudgaming.opennow
++
++import android.net.Uri
++import androidx.compose.foundation.background
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.window.Dialog
++import androidx.compose.ui.window.DialogProperties
++
++/** Full-screen viewer for the player's own screenshots, with Share and Delete. */
++@Composable
++internal fun LocalScreenshotViewer(
++    uris: List<String>,
++    initialIndex: Int,
++    onDelete: (String) -> Unit,
++    onDismiss: () -> Unit,
++) {
++    val context = LocalContext.current
++    if (uris.isEmpty()) {
++        LaunchedEffect(Unit) { onDismiss() }
++        return
++    }
++    var index by remember { mutableIntStateOf(initialIndex) }
++    var confirmDelete by remember { mutableStateOf(false) }
++    val current = index.coerceIn(uris.indices)
++    LaunchedEffect(uris.getOrNull(current)) { confirmDelete = false }
++    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
++        Column(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.94f)).padding(16.dp),
++            verticalArrangement = Arrangement.spacedBy(12.dp)) {
++            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
++                UrlImage(uris[current], Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
++            }
++            Text("${current + 1} / ${uris.size}", color = Color.White.copy(alpha = 0.7f),
++                modifier = Modifier.align(Alignment.CenterHorizontally))
++            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
++                if (uris.size > 1) {
++                    SpaceControl("‹", enabled = current > 0, onClick = { index = current - 1 })
++                    SpaceControl("›", enabled = current < uris.lastIndex, onClick = { index = current + 1 })
++                }
++                SpaceControl(stringResource(R.string.screenshot_viewer_share),
++                    onClick = { shareLocalScreenshot(context, Uri.parse(uris[current])) })
++                SpaceControl(
++                    stringResource(if (confirmDelete) R.string.screenshot_viewer_delete_confirm else R.string.screenshot_viewer_delete),
++                    active = confirmDelete,
++                    onClick = {
++                        if (confirmDelete) {
++                            confirmDelete = false
++                            onDelete(uris[current])
++                        } else {
++                            confirmDelete = true
++                        }
++                    },
++                )
++                SpaceControl(stringResource(R.string.screenshot_viewer_close), onClick = onDismiss)
++            }
++        }
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+index d090cf7..b6da679 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+@@ -630,6 +630,14 @@ data class AppSettings(
+     val stream: StreamSettings = StreamSettings(),
+     /** Persisted SAF tree URI used for subsequent stream recordings. */
+     val recordingDirectoryUri: String? = null,
++    /** HD pass applied to stream screenshots: light denoise plus sharpening. */
++    val ssHdEnhanceEnabled: Boolean = true,
++    /** "low", "medium" or "high". */
++    val ssSharpenStrength: String = "medium",
++    /** Upscales screenshots narrower than 1920 px to 1920 px wide. */
++    val ssUpscale1080p: Boolean = false,
++    /** PNG (lossless) when true, JPEG quality 95 when false. */
++    val ssSaveAsPng: Boolean = true,
+     val streamPreset: StreamPreset = StreamPreset.Recommended,
+     val posterSizeScale: Float = 1f,
+     val compactGameCards: Boolean = false,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
+index 24c011f..c0584c6 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
+@@ -1582,6 +1582,7 @@ private fun MainShell(
+                             onRemove = onRemove,
+                             onAddToLibrary = onAddToLibrary,
+                             onDismiss = viewModel::clearSelectedGame,
++                            captureFolder = state.settings.recordingDirectoryUri,
+                         ) else GameDetailsSheet(
+                             game = game,
+                             favorite = game.id in state.settings.favoriteGameIds,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+index 6bfb42f..b1ab5de 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+@@ -1201,6 +1201,37 @@ private fun SettingsContent(
+                     color = SettingsTextMuted,
+                     style = MaterialTheme.typography.bodySmall,
+                 )
++                Text(stringResource(R.string.settings_screenshot_hd_title), color = SettingsText, fontWeight = FontWeight.SemiBold)
++                SettingSwitch(
++                    label = stringResource(R.string.settings_screenshot_hd_enhance),
++                    checked = settings.ssHdEnhanceEnabled,
++                    description = stringResource(R.string.settings_screenshot_hd_enhance_desc),
++                ) { viewModel.updateSettings(settings.copy(ssHdEnhanceEnabled = it)) }
++                if (settings.ssHdEnhanceEnabled) {
++                    val strengthValues = listOf("low", "medium", "high")
++                    val strengthLabels = listOf(
++                        stringResource(R.string.settings_screenshot_sharpen_low),
++                        stringResource(R.string.settings_screenshot_sharpen_medium),
++                        stringResource(R.string.settings_screenshot_sharpen_high),
++                    )
++                    ChoiceRow(
++                        label = stringResource(R.string.settings_screenshot_sharpen),
++                        options = strengthLabels,
++                        selected = strengthLabels[strengthValues.indexOf(settings.ssSharpenStrength).takeIf { it >= 0 } ?: 1],
++                    ) { label ->
++                        viewModel.updateSettings(settings.copy(ssSharpenStrength = strengthValues[strengthLabels.indexOf(label).takeIf { it >= 0 } ?: 1]))
++                    }
++                }
++                SettingSwitch(
++                    label = stringResource(R.string.settings_screenshot_upscale),
++                    checked = settings.ssUpscale1080p,
++                    description = stringResource(R.string.settings_screenshot_upscale_desc),
++                ) { viewModel.updateSettings(settings.copy(ssUpscale1080p = it)) }
++                SettingSwitch(
++                    label = stringResource(R.string.settings_screenshot_png),
++                    checked = settings.ssSaveAsPng,
++                    description = stringResource(R.string.settings_screenshot_png_desc),
++                ) { viewModel.updateSettings(settings.copy(ssSaveAsPng = it)) }
+                 SettingSwitch(
+                     label = stringResource(R.string.settings_recording_microphone),
+                     checked = settings.stream.recordingMicrophoneEnabled,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
+index a4bdc6c..1933a1d 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
+@@ -431,6 +431,7 @@ internal fun StreamScreen(
+         onFolderSelected = { folder ->
+             viewModel.updateSettings(state.settings.copy(recordingDirectoryUri = folder))
+         },
++        enhance = state.settings.screenshotEnhanceOptions(),
+     )
+     val recordingPhase by client.recordingPhase.collectAsStateWithLifecycle()
+     val recordingLifecycleOwner = LocalLifecycleOwner.current
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHub.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHub.kt
+index 8d4cfb3..df7af81 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHub.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHub.kt
+@@ -17,6 +17,10 @@ import androidx.compose.material3.Text
+ import androidx.compose.material3.TextButton
+ import androidx.compose.runtime.*
+ import androidx.compose.ui.Alignment
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.LifecycleEventObserver
++import androidx.lifecycle.compose.LocalLifecycleOwner
++import kotlinx.coroutines.launch
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.focus.FocusRequester
+@@ -57,6 +61,7 @@ internal fun SpaceGameHub(
+     onAddToLibrary: (() -> Unit)? = null,
+     onDismiss: () -> Unit,
+     tvProfile: Boolean = false,
++    captureFolder: String? = null,
+ ) {
+     val context = LocalContext.current
+     val launch = rememberGameDetailsLaunchActions(game, defaultVariantId, onPlay, onChooseStore, onPlayOnTv, onDismiss)
+@@ -71,7 +76,22 @@ internal fun SpaceGameHub(
+     val scrollStep = with(LocalDensity.current) { 128.dp.toPx() }
+     LaunchedEffect(game.id, gallery) { detailsScroll.scrollTo(0) }
+     var confirmRemove by remember(game.id) { mutableStateOf(false) }
+-    val screenshots = remember(game) { (listOfNotNull(game.screenshotUrl) + game.screenshotUrls).distinct().take(6) }
++    val officialScreenshots = remember(game) { (listOfNotNull(game.screenshotUrl) + game.screenshotUrls).distinct().take(6) }
++    // The player's own captures replace the official artwork; with none, the official set shows as before.
++    var localScreenshots by remember(game.id) { mutableStateOf<List<LocalScreenshot>>(emptyList()) }
++    var galleryRefresh by remember { mutableIntStateOf(0) }
++    val hubLifecycle = LocalLifecycleOwner.current.lifecycle
++    DisposableEffect(hubLifecycle) {
++        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) galleryRefresh++ }
++        hubLifecycle.addObserver(observer)
++        onDispose { hubLifecycle.removeObserver(observer) }
++    }
++    LaunchedEffect(game.id, captureFolder, galleryRefresh) {
++        localScreenshots = loadLocalScreenshots(context, captureFolder, game.title)
++    }
++    val screenshots = remember(officialScreenshots, localScreenshots) {
++        if (localScreenshots.isNotEmpty()) localScreenshots.map { it.uri.toString() } else officialScreenshots
++    }
+     LaunchedEffect(game.id, gallery, windowFocused) {
+         if (windowFocused) requestFocusWithRetry(if (gallery) galleryRequester else playRequester)
+     }
+@@ -94,7 +114,13 @@ internal fun SpaceGameHub(
+                 SpaceGameHubWide(game, favorite, defaultVariantId, screenshots, playRequester, launch, onFavorite,
+                     connectedTvName, onAddToLibrary, removeLabel, removeEnabled, onRemove,
+                     hasRemoveConfirmation = removeConfirmationText != null,
+-                    onRequestRemove = { confirmRemove = true }, onDismiss = onDismiss)
++                    onRequestRemove = { confirmRemove = true }, onDismiss = onDismiss,
++                    onDeleteScreenshot = { uri ->
++                        scrollScope.launch {
++                            deleteLocalScreenshot(context, android.net.Uri.parse(uri))
++                            galleryRefresh++
++                        }
++                    })
+                 return@BoxWithConstraints
+             }
+             SpaceSceneBackdrop(gameTvBannerImageUrl(context, game))
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
+index 075602f..024889e 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
+@@ -59,6 +59,7 @@ internal fun SpaceGameHubWide(
+     hasRemoveConfirmation: Boolean,
+     onRequestRemove: () -> Unit,
+     onDismiss: () -> Unit,
++    onDeleteScreenshot: (String) -> Unit = {},
+ ) {
+     val context = LocalContext.current
+     val shortcutScope = rememberCoroutineScope()
+@@ -72,6 +73,12 @@ internal fun SpaceGameHubWide(
+         }
+     }
+     val galleryLabel = stringResource(R.string.space_ui_gallery)
++    var viewerIndex by remember(game.id) { mutableStateOf<Int?>(null) }
++    val localUris = remember(screenshots) { screenshots.filter { it.startsWith("content://") } }
++    LaunchedEffect(tabs) { if (tab !in tabs) tab = HubTab.Overview }
++    viewerIndex?.let { start ->
++        LocalScreenshotViewer(localUris, start, onDelete = onDeleteScreenshot, onDismiss = { viewerIndex = null })
++    }
+ 
+     SpaceSceneBackdrop(gameTvBannerImageUrl(context, game))
+     Row(
+@@ -180,8 +187,10 @@ internal fun SpaceGameHubWide(
+                         Text("$galleryLabel (${screenshots.size})", color = SpaceWhite, fontSize = 18.sp,
+                             fontWeight = FontWeight.SemiBold)
+                         screenshots.forEach { url ->
+-                            UrlImage(gameTvBannerImageUrl(context, game.copy(tvBannerUrl = url)),
++                            val localIndex = localUris.indexOf(url)
++                            UrlImage(if (localIndex >= 0) url else gameTvBannerImageUrl(context, game.copy(tvBannerUrl = url)),
+                                 Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp))
++                                    .then(if (localIndex >= 0) Modifier.clickable { viewerIndex = localIndex } else Modifier)
+                                     .testTag("space-gallery-image"))
+                         }
+                     }
+@@ -267,7 +276,7 @@ private fun HubGalleryCard(game: GameInfo, screenshots: List<String>, galleryLab
+         Text("$galleryLabel (${screenshots.size})", color = SpaceWhite, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+             items(screenshots, key = { it }) { url ->
+-                UrlImage(gameTvBannerImageUrl(context, game.copy(tvBannerUrl = url)),
++                UrlImage(if (url.startsWith("content://")) url else gameTvBannerImageUrl(context, game.copy(tvBannerUrl = url)),
+                     Modifier.width(168.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))
+                         .testTag("space-gallery-image"))
+             }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamCaptureFileName.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamCaptureFileName.kt
+index ffe1cb2..69d32ba 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamCaptureFileName.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamCaptureFileName.kt
+@@ -1,6 +1,10 @@
+ package com.opencloudgaming.opennow
+ 
+-internal fun streamCaptureFileName(gameTitle: String?, extension: String, timestampMs: Long = System.currentTimeMillis()): String {
+-    val safeTitle = gameTitle?.replace(Regex("[^\\p{L}\\p{N}._-]+"), "_")?.take(48).orEmpty().ifBlank { "Game" }
+-    return "OpenNOW_${safeTitle}_${timestampMs}.$extension"
+-}
++private fun streamCaptureSafeTitle(gameTitle: String?): String =
++    gameTitle?.replace(Regex("[^\\p{L}\\p{N}._-]+"), "_")?.take(48).orEmpty().ifBlank { "Game" }
++
++/** Every capture of a game starts with this, followed by a timestamp and the extension. */
++internal fun streamCaptureFilePrefix(gameTitle: String?): String = "OpenNOW_${streamCaptureSafeTitle(gameTitle)}_"
++
++internal fun streamCaptureFileName(gameTitle: String?, extension: String, timestampMs: Long = System.currentTimeMillis()): String =
++    "${streamCaptureFilePrefix(gameTitle)}$timestampMs.$extension"
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshot.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshot.kt
+index c13b0fe..8eb1745 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshot.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshot.kt
+@@ -57,14 +57,17 @@ internal suspend fun copyStreamScreenshot(source: SurfaceView, isCurrent: () ->
+ }
+ 
+ /** The caller retains bitmap ownership. Failed or cancelled writes leave no empty document. */
+-internal suspend fun saveStreamScreenshot(context: Context, folder: String, fileName: String, bitmap: Bitmap) =
++internal suspend fun saveStreamScreenshot(context: Context, folder: String, fileName: String, bitmap: Bitmap, png: Boolean = true) =
+     withContext(Dispatchers.IO) {
+-        val uri = StreamCaptureDestination.createFile(context, folder, fileName, "image/png")
++        val uri = StreamCaptureDestination.createFile(context, folder, fileName, if (png) "image/png" else "image/jpeg")
+         var saved = false
+         try {
+             ensureActive()
+             requireNotNull(context.contentResolver.openOutputStream(uri, "w")) { "Cannot open screenshot" }.use {
+-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Cannot encode screenshot" }
++                check(
++                    if (png) bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
++                    else bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it),
++                ) { "Cannot encode screenshot" }
+             }
+             ensureActive()
+             saved = true
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshotAction.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshotAction.kt
+index a1d4018..1c5c11a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshotAction.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshotAction.kt
+@@ -30,6 +30,7 @@ internal fun rememberStreamScreenshotAction(
+     gameTitle: String?,
+     folder: String?,
+     onFolderSelected: (String) -> Unit,
++    enhance: ScreenshotEnhanceOptions = ScreenshotEnhanceOptions(),
+ ): StreamScreenshotAction {
+     val context = LocalContext.current
+     val lifecycleOwner = LocalLifecycleOwner.current
+@@ -46,7 +47,7 @@ internal fun rememberStreamScreenshotAction(
+         if (!busy && streamReady && sessionId != null && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+             busy = true
+             val requestedSessionId = sessionId
+-            val fileName = streamCaptureFileName(gameTitle, "png")
++            val fileName = streamCaptureFileName(gameTitle, if (enhance.savePng) "png" else "jpg")
+             scope.launch {
+                 var bitmap: Bitmap? = null
+                 try {
+@@ -61,7 +62,13 @@ internal fun rememberStreamScreenshotAction(
+                         check(StreamCaptureDestination.rememberFolder(context, uri)) { "Folder access denied" }
+                         uri.toString().also(updateFolder)
+                     }
+-                    saveStreamScreenshot(context, selectedFolder, fileName, bitmap)
++                    // Enhance the clean video frame once, off the UI thread, right before it is encoded.
++                    val output = enhanceStreamScreenshot(bitmap, enhance)
++                    try {
++                        saveStreamScreenshot(context, selectedFolder, fileName, output, enhance.savePng)
++                    } finally {
++                        if (output !== bitmap) output.recycle()
++                    }
+                     Toast.makeText(context, R.string.stream_screenshot_saved, Toast.LENGTH_SHORT).show()
+                 } catch (cancelled: CancellationException) {
+                     throw cancelled
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshotEnhancer.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshotEnhancer.kt
+new file mode 100644
+index 0000000..7552ae1
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshotEnhancer.kt
+@@ -0,0 +1,163 @@
++package com.opencloudgaming.opennow
++
++import android.graphics.Bitmap
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.withContext
++import kotlin.math.abs
++import kotlin.math.roundToInt
++import kotlin.math.sqrt
++
++internal data class ScreenshotEnhanceOptions(
++    val hdEnhance: Boolean = true,
++    val sharpenStrength: String = "medium",
++    val upscale1080p: Boolean = false,
++    val savePng: Boolean = true,
++)
++
++internal fun AppSettings.screenshotEnhanceOptions() =
++    ScreenshotEnhanceOptions(ssHdEnhanceEnabled, ssSharpenStrength, ssUpscale1080p, ssSaveAsPng)
++
++private const val UPSCALE_TARGET_WIDTH = 1920
++private const val DENOISE_THRESHOLD = 24
++private const val MICRO_SHARPEN = 0.25f
++
++private fun sharpenAmount(strength: String): Float = when (strength) {
++    "low" -> 0.25f
++    "high" -> 0.8f
++    else -> 0.5f
++}
++
++/** Weight of a neighbour by colour distance: similar pixels average, edges stay untouched. */
++private val DENOISE_WEIGHTS = IntArray(256) { d ->
++    if (d >= DENOISE_THRESHOLD) 0 else 16 * (DENOISE_THRESHOLD - d) / DENOISE_THRESHOLD
++}
++
++/**
++ * One-shot HD pass for a captured frame: light edge-preserving denoise, optional upscale to 1920 px
++ * wide, then contrast-adaptive sharpening. Runs off the UI thread, touches pixels through row-sized
++ * `IntArray` buffers only, and never uses the GPU. Returns [source] when it was edited in place, or
++ * a new bitmap when it was upscaled; the caller owns and recycles both.
++ */
++internal suspend fun enhanceStreamScreenshot(source: Bitmap, options: ScreenshotEnhanceOptions): Bitmap {
++    val upscale = options.upscale1080p && source.width < UPSCALE_TARGET_WIDTH
++    if (!options.hdEnhance && !upscale) return source
++    return withContext(Dispatchers.Default) {
++        var current = source
++        var owned = false
++        fun adopt(next: Bitmap) {
++            if (owned && next !== current) current.recycle()
++            owned = next !== source
++            current = next
++        }
++        try {
++            if (options.hdEnhance) {
++                adopt(current.mutableArgb())
++                current.processRows(::denoiseRow)
++            }
++            if (upscale) {
++                val height = (current.height.toLong() * UPSCALE_TARGET_WIDTH / current.width).toInt().coerceAtLeast(1)
++                val scaled = Bitmap.createScaledBitmap(current, UPSCALE_TARGET_WIDTH, height, true)
++                val scaledMutable = scaled.mutableArgb()
++                if (scaledMutable !== scaled) scaled.recycle()
++                adopt(scaledMutable)
++            }
++            val amount = if (options.hdEnhance) sharpenAmount(options.sharpenStrength) else MICRO_SHARPEN
++            adopt(current.mutableArgb())
++            val peak = -(0.125f + 0.075f * amount)
++            current.processRows { prev, cur, next, out, w -> sharpenRow(prev, cur, next, out, w, peak) }
++            current
++        } catch (error: Throwable) {
++            if (owned) current.recycle()
++            throw error
++        }
++    }
++}
++
++private fun Bitmap.mutableArgb(): Bitmap =
++    if (isMutable && config == Bitmap.Config.ARGB_8888) this
++    else checkNotNull(copy(Bitmap.Config.ARGB_8888, true)) { "Cannot copy screenshot" }
++
++/**
++ * Feeds [kernel] three rows at a time (previous, current, next; edges clamp) and writes each result
++ * row back in place. Only the originals of the rows still needed are buffered, so peak extra memory
++ * is four rows, not a second copy of the image.
++ */
++private suspend fun Bitmap.processRows(kernel: (IntArray, IntArray, IntArray, IntArray, Int) -> Unit) {
++    val w = width
++    val h = height
++    var prev = IntArray(w)
++    var cur = IntArray(w)
++    var next = IntArray(w)
++    val out = IntArray(w)
++    getPixels(cur, 0, w, 0, 0, w, 1)
++    System.arraycopy(cur, 0, prev, 0, w)
++    for (y in 0 until h) {
++        if (y + 1 < h) getPixels(next, 0, w, 0, y + 1, w, 1) else System.arraycopy(cur, 0, next, 0, w)
++        kernel(prev, cur, next, out, w)
++        setPixels(out, 0, w, 0, y, w, 1)
++        val spare = prev
++        prev = cur
++        cur = next
++        next = spare
++        if (y and 31 == 0) currentCoroutineContext().ensureActive()
++    }
++}
++
++private fun denoiseRow(prev: IntArray, cur: IntArray, next: IntArray, out: IntArray, w: Int) {
++    val rows = arrayOf(prev, cur, next)
++    for (x in 0 until w) {
++        val c = cur[x]
++        val cr = c shr 16 and 0xFF
++        val cg = c shr 8 and 0xFF
++        val cb = c and 0xFF
++        var sr = cr * 16
++        var sg = cg * 16
++        var sb = cb * 16
++        var sw = 16
++        val left = if (x > 0) x - 1 else 0
++        val right = if (x + 1 < w) x + 1 else x
++        for (r in 0..2) {
++            val row = rows[r]
++            for (k in 0..2) {
++                if (r == 1 && k == 1) continue
++                val p = row[if (k == 0) left else if (k == 1) x else right]
++                val pr = p shr 16 and 0xFF
++                val pg = p shr 8 and 0xFF
++                val pb = p and 0xFF
++                val weight = DENOISE_WEIGHTS[(abs(pr - cr) + abs(pg - cg) + abs(pb - cb)) / 3]
++                sr += pr * weight
++                sg += pg * weight
++                sb += pb * weight
++                sw += weight
++            }
++        }
++        out[x] = (0xFF shl 24) or (sr / sw shl 16) or (sg / sw shl 8) or (sb / sw)
++    }
++}
++
++/** AMD CAS-style sharpen: backs off automatically where a channel is already near black or white. */
++private fun sharpenRow(prev: IntArray, cur: IntArray, next: IntArray, out: IntArray, w: Int, peak: Float) {
++    for (x in 0 until w) {
++        val left = if (x > 0) x - 1 else 0
++        val right = if (x + 1 < w) x + 1 else x
++        val c = cur[x]
++        val n = prev[x]
++        val s = next[x]
++        val west = cur[left]
++        val east = cur[right]
++        out[x] = (0xFF shl 24) or
++            (casChannel(c shr 16 and 0xFF, n shr 16 and 0xFF, s shr 16 and 0xFF, east shr 16 and 0xFF, west shr 16 and 0xFF, peak) shl 16) or
++            (casChannel(c shr 8 and 0xFF, n shr 8 and 0xFF, s shr 8 and 0xFF, east shr 8 and 0xFF, west shr 8 and 0xFF, peak) shl 8) or
++            casChannel(c and 0xFF, n and 0xFF, s and 0xFF, east and 0xFF, west and 0xFF, peak)
++    }
++}
++
++private fun casChannel(c: Int, n: Int, s: Int, e: Int, w: Int, peak: Float): Int {
++    val mn = minOf(c, minOf(minOf(n, s), minOf(e, w)))
++    val mx = maxOf(c, maxOf(maxOf(n, s), maxOf(e, w)))
++    if (mx == 0) return c
++    val weight = sqrt(minOf(mn, 255 - mx).toFloat() / mx) * peak
++    return ((weight * (n + s + e + w) + c) / (1f + 4f * weight)).roundToInt().coerceIn(0, 255)
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshotLibrary.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshotLibrary.kt
+new file mode 100644
+index 0000000..e5ad8f6
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamScreenshotLibrary.kt
+@@ -0,0 +1,70 @@
++package com.opencloudgaming.opennow
++
++import android.content.ClipData
++import android.content.Context
++import android.content.Intent
++import android.net.Uri
++import android.provider.DocumentsContract
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++
++internal data class LocalScreenshot(val uri: Uri, val modifiedMs: Long)
++
++private val CAPTURE_SUFFIX = Regex("^\\d+\\.(png|jpe?g)$", RegexOption.IGNORE_CASE)
++
++/**
++ * Screenshots the stream button saved for [gameTitle], newest first. They live in the shared capture
++ * folder under the `OpenNOW_<title>_<timestamp>` name, so older PNG captures are found as well.
++ */
++internal suspend fun loadLocalScreenshots(
++    context: Context,
++    folder: String?,
++    gameTitle: String,
++    limit: Int = 40,
++): List<LocalScreenshot> = withContext(Dispatchers.IO) {
++    if (folder.isNullOrBlank()) return@withContext emptyList()
++    runCatching {
++        val tree = Uri.parse(folder)
++        if (context.contentResolver.persistedUriPermissions.none { it.uri == tree && it.isReadPermission }) {
++            return@runCatching emptyList<LocalScreenshot>()
++        }
++        val prefix = streamCaptureFilePrefix(gameTitle)
++        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
++        val found = ArrayList<LocalScreenshot>()
++        context.contentResolver.query(
++            children,
++            arrayOf(
++                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
++                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
++                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
++                DocumentsContract.Document.COLUMN_MIME_TYPE,
++            ),
++            null, null, null,
++        )?.use { cursor ->
++            while (cursor.moveToNext()) {
++                val name = cursor.getString(1) ?: continue
++                if (!name.startsWith(prefix) || !CAPTURE_SUFFIX.matches(name.removePrefix(prefix))) continue
++                if (cursor.getString(3)?.startsWith("image/") != true) continue
++                found += LocalScreenshot(DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)), cursor.getLong(2))
++            }
++        }
++        found.sortedByDescending { it.modifiedMs }.take(limit)
++    }.getOrElse { error ->
++        NativeInputDiagnostics.add("local screenshots unavailable: ${error.javaClass.simpleName}")
++        emptyList()
++    }
++}
++
++internal suspend fun deleteLocalScreenshot(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
++    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
++}
++
++internal fun shareLocalScreenshot(context: Context, uri: Uri) {
++    val send = Intent(Intent.ACTION_SEND).apply {
++        type = "image/*"
++        putExtra(Intent.EXTRA_STREAM, uri)
++        clipData = ClipData.newRawUri(null, uri)
++        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++    }
++    runCatching { context.startActivity(Intent.createChooser(send, null)) }
++}
+diff --git a/android/app/src/main/res/values-in/strings.xml b/android/app/src/main/res/values-in/strings.xml
+index 8764c1a..ddb66b4 100644
+--- a/android/app/src/main/res/values-in/strings.xml
++++ b/android/app/src/main/res/values-in/strings.xml
+@@ -1071,6 +1071,21 @@
+     <string name="settings_recording_folder_selected">Folder terpilih</string>
+     <string name="settings_section_recording_output">Video rekaman</string>
+     <string name="settings_recording_next_session_hint">Opsi ini berlaku untuk rekaman berikutnya. Rekaman mengikuti resolusi stream.</string>
++    <string name="settings_screenshot_hd_title">Screenshot &amp; galeri HD</string>
++    <string name="settings_screenshot_hd_enhance">Tingkatkan screenshot ke HD</string>
++    <string name="settings_screenshot_hd_enhance_desc">Menerapkan denoise ringan dan penajaman pada tiap screenshot sebelum disimpan. Dijalankan sekali per tangkapan di CPU, jadi GPU tidak terbebani saat bermain.</string>
++    <string name="settings_screenshot_sharpen">Kekuatan penajaman</string>
++    <string name="settings_screenshot_sharpen_low">Rendah</string>
++    <string name="settings_screenshot_sharpen_medium">Sedang</string>
++    <string name="settings_screenshot_sharpen_high">Tinggi</string>
++    <string name="settings_screenshot_upscale">Upscale ke 1080p</string>
++    <string name="settings_screenshot_upscale_desc">Screenshot yang lebarnya kurang dari 1920 px diperbesar ke lebar 1920 px lalu dipertajam sedikit.</string>
++    <string name="settings_screenshot_png">Simpan sebagai PNG</string>
++    <string name="settings_screenshot_png_desc">PNG tanpa kehilangan kualitas. Matikan untuk file JPEG yang lebih kecil dengan kualitas 95%.</string>
++    <string name="screenshot_viewer_share">Bagikan</string>
++    <string name="screenshot_viewer_delete">Hapus</string>
++    <string name="screenshot_viewer_delete_confirm">Ketuk lagi untuk menghapus</string>
++    <string name="screenshot_viewer_close">Tutup</string>
+     <string name="settings_recording_auto_bitrate">Bitrate otomatis</string>
+     <string name="settings_recording_auto_bitrate_desc">Pilih bitrate berdasarkan resolusi stream dan FPS rekaman.</string>
+     <string name="settings_recording_bitrate">Bitrate rekaman</string>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 68327dd..f8dcdad 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1103,6 +1103,21 @@
+     <string name="settings_recording_folder_selected">Selected folder</string>
+     <string name="settings_section_recording_output">Recorded video</string>
+     <string name="settings_recording_next_session_hint">These options apply to the next recording. The recording keeps the stream resolution.</string>
++    <string name="settings_screenshot_hd_title">Screenshot &amp; HD gallery</string>
++    <string name="settings_screenshot_hd_enhance">HD enhance screenshots</string>
++    <string name="settings_screenshot_hd_enhance_desc">Applies a light denoise and sharpening pass to each screenshot before it is saved. Runs once per capture on the CPU, so it does not touch the GPU while you play.</string>
++    <string name="settings_screenshot_sharpen">Sharpening strength</string>
++    <string name="settings_screenshot_sharpen_low">Low</string>
++    <string name="settings_screenshot_sharpen_medium">Medium</string>
++    <string name="settings_screenshot_sharpen_high">High</string>
++    <string name="settings_screenshot_upscale">Upscale to 1080p</string>
++    <string name="settings_screenshot_upscale_desc">Screenshots narrower than 1920 px are scaled up to 1920 px wide and lightly sharpened.</string>
++    <string name="settings_screenshot_png">Save as PNG</string>
++    <string name="settings_screenshot_png_desc">Lossless PNG. Turn off to save smaller JPEG files at 95% quality.</string>
++    <string name="screenshot_viewer_share">Share</string>
++    <string name="screenshot_viewer_delete">Delete</string>
++    <string name="screenshot_viewer_delete_confirm">Tap again to delete</string>
++    <string name="screenshot_viewer_close">Close</string>
+     <string name="settings_recording_auto_bitrate">Automatic bitrate</string>
+     <string name="settings_recording_auto_bitrate_desc">Choose a bitrate based on the stream resolution and recording FPS.</string>
+     <string name="settings_recording_bitrate">Recording bitrate</string>
