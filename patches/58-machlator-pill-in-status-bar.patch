@@ -1,0 +1,524 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/MachlatorFpsHud.kt b/android/app/src/main/java/com/opencloudgaming/opennow/MachlatorFpsHud.kt
+index 9bfe968..3a5bb4a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/MachlatorFpsHud.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/MachlatorFpsHud.kt
+@@ -21,7 +21,9 @@ import androidx.compose.runtime.rememberUpdatedState
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clip
++import androidx.compose.ui.geometry.Offset
+ import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.Shadow
+ import androidx.compose.ui.text.TextStyle
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.unit.dp
+@@ -127,14 +129,30 @@ private val HudFrameTime = Color(0xFFA8A8A8)
+ 
+ /** The pill itself: no blur or RenderEffect, just a translucent fill and a hairline border. */
+ @Composable
+-internal fun MachlatorFpsPill(reading: MachlatorReading, settings: AppSettings, modifier: Modifier = Modifier) {
++internal fun MachlatorFpsPill(
++    reading: MachlatorReading,
++    settings: AppSettings,
++    modifier: Modifier = Modifier,
++    /** Off: fill and border disappear and the text gets a light shadow (no blur effect) to stay readable. */
++    showBackground: Boolean = true,
++    /** Fill opacity; null uses [AppSettings.machlatorHudBgAlpha]. */
++    bgAlpha: Float? = null,
++) {
+     val s = settings.machlatorHudScale.coerceIn(0.8f, 1.4f)
+     val shape = RoundedCornerShape((10f * s).dp)
+-    val tabular = TextStyle(fontFeatureSettings = "tnum")
++    val textShadow = if (showBackground) null else Shadow(Color.Black.copy(alpha = 0.75f), Offset(0f, 1f), 3f)
++    val tabular = TextStyle(fontFeatureSettings = "tnum", shadow = textShadow)
+     Row(
+         modifier
+-            .background(Color.Black.copy(alpha = settings.machlatorHudBgAlpha.coerceIn(0f, 1f)), shape)
+-            .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
++            .then(
++                if (showBackground) {
++                    Modifier
++                        .background(Color.Black.copy(alpha = (bgAlpha ?: settings.machlatorHudBgAlpha).coerceIn(0f, 1f)), shape)
++                        .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
++                } else {
++                    Modifier
++                },
++            )
+             .padding(horizontal = (12f * s).dp, vertical = (5f * s).dp),
+         verticalAlignment = Alignment.CenterVertically,
+         horizontalArrangement = Arrangement.spacedBy((5f * s).dp),
+@@ -144,7 +162,7 @@ internal fun MachlatorFpsPill(reading: MachlatorReading, settings: AppSettings,
+                 String.format(Locale.US, "%.1f fps", reading.baseFps),
+                 color = HudPrimary, fontSize = (13f * s).sp, fontWeight = FontWeight.Medium, style = tabular, maxLines = 1, softWrap = false,
+             )
+-            androidx.compose.material3.Text("→", color = HudArrow, fontSize = (12f * s).sp, maxLines = 1, softWrap = false)
++            androidx.compose.material3.Text("→", color = HudArrow, fontSize = (12f * s).sp, style = tabular, maxLines = 1, softWrap = false)
+             val value = if (settings.machlatorHudOutputShowDecimal) {
+                 String.format(Locale.US, "%.1f", reading.outputFps)
+             } else {
+@@ -169,6 +187,19 @@ internal fun MachlatorFpsPill(reading: MachlatorReading, settings: AppSettings,
+     }
+ }
+ 
++/** Status bar variant: placement, drag and visibility come from the caller's modifier, like StreamStatsPill. */
++@Composable
++internal fun MachlatorStatusPill(
++    settings: AppSettings,
++    liveFps: Float?,
++    showBackground: Boolean,
++    bgAlpha: Float,
++    modifier: Modifier = Modifier,
++) {
++    val reading = rememberMachlatorReading(settings, liveFps)
++    MachlatorFpsPill(reading, settings, modifier, showBackground, bgAlpha)
++}
++
+ /** In-stream overlay, anchored to the configured corner with a 12dp margin. */
+ @Composable
+ internal fun BoxScope.MachlatorFpsHud(settings: AppSettings, liveFps: Float?, modifier: Modifier = Modifier) {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+index 8b7e4e4..ccee5ff 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Models.kt
+@@ -88,6 +88,7 @@ enum class StreamStatsStyle {
+     Compact,
+     Detailed,
+     Native,
++    MachlatorPill,
+ }
+ 
+ @Serializable
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
+index b20eb66..195b4dc 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsPanels.kt
+@@ -1621,13 +1621,16 @@ internal val StreamStatsStyle.label: String
+         StreamStatsStyle.Compact -> "Single line"
+         StreamStatsStyle.Detailed -> "Multiline"
+         StreamStatsStyle.Native -> "Stats card HUD (Game/RAM simulated)"
++        StreamStatsStyle.MachlatorPill ->
++            if (Locale.getDefault().language.let { it == "in" || it == "id" }) "HUD pill Machlator" else "Machlator pill HUD"
+     }
+ 
+ internal fun StreamStatsStyle.next(): StreamStatsStyle =
+     when (this) {
+         StreamStatsStyle.Compact -> StreamStatsStyle.Detailed
+         StreamStatsStyle.Detailed -> StreamStatsStyle.Native
+-        StreamStatsStyle.Native -> StreamStatsStyle.Compact
++        StreamStatsStyle.Native -> StreamStatsStyle.MachlatorPill
++        StreamStatsStyle.MachlatorPill -> StreamStatsStyle.Compact
+     }
+ 
+ internal val StreamStatsPosition.label: String
+@@ -2122,120 +2125,100 @@ internal fun BatteryOptimizationPanel() {
+     }
+ }
+ 
+-/** Settings > Interface > Machlator Style HUD. Every change is written straight to settings, so it applies live. */
++/**
++ * Status bar > Appearance "Machlator pill HUD": live preview and detail options. On/off, position, drag
++ * and background follow the status bar controls, so they are not repeated here. Edits apply live.
++ */
+ @Composable
+-internal fun MachlatorHudSettingsPanel(settings: AppSettings, viewModel: OpenNowViewModel) {
+-    val enabled = settings.machlatorHudEnabled
+-    if (enabled) MachlatorHudPreview(settings)
+-    SettingSwitch(
+-        label = stringResource(R.string.settings_machlator_hud_enable),
+-        checked = enabled,
+-        description = stringResource(R.string.settings_machlator_hud_enable_desc),
+-    ) { viewModel.updateSettings(settings.copy(machlatorHudEnabled = it)) }
+-    if (!enabled) return
+-    SettingSwitch(
+-        label = stringResource(R.string.settings_machlator_hud_hide_legacy),
+-        checked = settings.machlatorHudHideLegacy,
+-        description = stringResource(R.string.settings_machlator_hud_hide_legacy_desc),
+-    ) { viewModel.updateSettings(settings.copy(machlatorHudHideLegacy = it)) }
+-    SettingSwitch(
+-        label = stringResource(R.string.settings_machlator_hud_scaled),
+-        checked = settings.machlatorHudScaledReadout,
+-        description = stringResource(R.string.settings_machlator_hud_scaled_desc),
+-    ) { viewModel.updateSettings(settings.copy(machlatorHudScaledReadout = it)) }
+-    if (settings.machlatorHudScaledReadout) {
++internal fun MachlatorHudSettingsPanel(settings: AppSettings, onSettingsChange: (AppSettings) -> Unit) {
++    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++        MachlatorHudPreview(settings)
++        Text(
++            stringResource(R.string.settings_machlator_hud_enable_desc),
++            color = SettingsTextMuted,
++            style = MaterialTheme.typography.bodySmall,
++        )
+         SettingSwitch(
+-            label = stringResource(R.string.settings_machlator_hud_link_live),
+-            checked = settings.machlatorHudLinkToLiveFps,
+-            description = stringResource(R.string.settings_machlator_hud_link_live_desc),
+-        ) { viewModel.updateSettings(settings.copy(machlatorHudLinkToLiveFps = it)) }
+-        if (settings.machlatorHudLinkToLiveFps) {
+-            MachlatorNumberField(stringResource(R.string.settings_machlator_hud_scale_factor), settings.machlatorHudScaleFactor, 1f, 4f) {
+-                viewModel.updateSettings(settings.copy(machlatorHudScaleFactor = it))
++            label = stringResource(R.string.settings_machlator_hud_scaled),
++            checked = settings.machlatorHudScaledReadout,
++            description = stringResource(R.string.settings_machlator_hud_scaled_desc),
++        ) { onSettingsChange(settings.copy(machlatorHudScaledReadout = it)) }
++        if (settings.machlatorHudScaledReadout) {
++            SettingSwitch(
++                label = stringResource(R.string.settings_machlator_hud_link_live),
++                checked = settings.machlatorHudLinkToLiveFps,
++                description = stringResource(R.string.settings_machlator_hud_link_live_desc),
++            ) { onSettingsChange(settings.copy(machlatorHudLinkToLiveFps = it)) }
++            if (settings.machlatorHudLinkToLiveFps) {
++                MachlatorNumberField(stringResource(R.string.settings_machlator_hud_scale_factor), settings.machlatorHudScaleFactor, 1f, 4f) {
++                    onSettingsChange(settings.copy(machlatorHudScaleFactor = it))
++                }
++            } else {
++                MachlatorNumberField(stringResource(R.string.settings_machlator_hud_fixed_output), settings.machlatorHudFixedOutputFps, 1f, 480f) {
++                    onSettingsChange(settings.copy(machlatorHudFixedOutputFps = it))
++                }
+             }
+-        } else {
+-            MachlatorNumberField(stringResource(R.string.settings_machlator_hud_fixed_output), settings.machlatorHudFixedOutputFps, 1f, 480f) {
+-                viewModel.updateSettings(settings.copy(machlatorHudFixedOutputFps = it))
++            MachlatorNumberField(stringResource(R.string.settings_machlator_hud_base_min), settings.machlatorHudBaseFpsMin, 1f, 240f) {
++                onSettingsChange(settings.copy(machlatorHudBaseFpsMin = it))
+             }
++            MachlatorNumberField(stringResource(R.string.settings_machlator_hud_base_max), settings.machlatorHudBaseFpsMax, 1f, 240f) {
++                onSettingsChange(settings.copy(machlatorHudBaseFpsMax = it))
++            }
++            SettingSwitch(stringResource(R.string.settings_machlator_hud_output_decimal), settings.machlatorHudOutputShowDecimal) {
++                onSettingsChange(settings.copy(machlatorHudOutputShowDecimal = it))
++            }
++            var suffix by remember { mutableStateOf(settings.machlatorHudSuffixLabel) }
++            OutlinedTextField(
++                value = suffix,
++                onValueChange = {
++                    suffix = it.take(24)
++                    onSettingsChange(settings.copy(machlatorHudSuffixLabel = suffix))
++                },
++                singleLine = true,
++                label = { Text(stringResource(R.string.settings_machlator_hud_suffix)) },
++                modifier = Modifier.fillMaxWidth(),
++            )
+         }
+-        MachlatorNumberField(stringResource(R.string.settings_machlator_hud_base_min), settings.machlatorHudBaseFpsMin, 1f, 240f) {
+-            viewModel.updateSettings(settings.copy(machlatorHudBaseFpsMin = it))
+-        }
+-        MachlatorNumberField(stringResource(R.string.settings_machlator_hud_base_max), settings.machlatorHudBaseFpsMax, 1f, 240f) {
+-            viewModel.updateSettings(settings.copy(machlatorHudBaseFpsMax = it))
+-        }
+-        SettingSwitch(stringResource(R.string.settings_machlator_hud_output_decimal), settings.machlatorHudOutputShowDecimal) {
+-            viewModel.updateSettings(settings.copy(machlatorHudOutputShowDecimal = it))
+-        }
+-        var suffix by remember { mutableStateOf(settings.machlatorHudSuffixLabel) }
+-        OutlinedTextField(
+-            value = suffix,
+-            onValueChange = {
+-                suffix = it.take(24)
+-                viewModel.updateSettings(settings.copy(machlatorHudSuffixLabel = suffix))
+-            },
+-            singleLine = true,
+-            label = { Text(stringResource(R.string.settings_machlator_hud_suffix)) },
+-            modifier = Modifier.fillMaxWidth(),
++        val frameModes = listOf(
++            "from_base" to stringResource(R.string.settings_machlator_hud_frame_time_base),
++            "from_output" to stringResource(R.string.settings_machlator_hud_frame_time_output),
++            "manual" to stringResource(R.string.settings_machlator_hud_frame_time_manual),
+         )
+-    }
+-    val frameModes = listOf(
+-        "from_base" to stringResource(R.string.settings_machlator_hud_frame_time_base),
+-        "from_output" to stringResource(R.string.settings_machlator_hud_frame_time_output),
+-        "manual" to stringResource(R.string.settings_machlator_hud_frame_time_manual),
+-    )
+-    ChoiceRow(
+-        stringResource(R.string.settings_machlator_hud_frame_time),
+-        frameModes.map { it.second },
+-        frameModes.firstOrNull { it.first == settings.machlatorHudFrameTimeMode }?.second ?: frameModes.first().second,
+-    ) { label ->
+-        frameModes.firstOrNull { it.second == label }?.first?.let { viewModel.updateSettings(settings.copy(machlatorHudFrameTimeMode = it)) }
+-    }
+-    if (settings.machlatorHudFrameTimeMode == "manual") {
+-        MachlatorNumberField(stringResource(R.string.settings_machlator_hud_manual_ms), settings.machlatorHudManualFrameTimeMs, 1f, 500f) {
+-            viewModel.updateSettings(settings.copy(machlatorHudManualFrameTimeMs = it))
++        ChoiceRow(
++            stringResource(R.string.settings_machlator_hud_frame_time),
++            frameModes.map { it.second },
++            frameModes.firstOrNull { it.first == settings.machlatorHudFrameTimeMode }?.second ?: frameModes.first().second,
++        ) { label ->
++            frameModes.firstOrNull { it.second == label }?.first?.let { onSettingsChange(settings.copy(machlatorHudFrameTimeMode = it)) }
+         }
+-        if (settings.machlatorHudScaledReadout) {
+-            MachlatorNumberField(stringResource(R.string.settings_machlator_hud_jitter_ms), settings.machlatorHudFrameTimeJitterMs, 0f, 20f) {
+-                viewModel.updateSettings(settings.copy(machlatorHudFrameTimeJitterMs = it))
++        if (settings.machlatorHudFrameTimeMode == "manual") {
++            MachlatorNumberField(stringResource(R.string.settings_machlator_hud_manual_ms), settings.machlatorHudManualFrameTimeMs, 1f, 500f) {
++                onSettingsChange(settings.copy(machlatorHudManualFrameTimeMs = it))
++            }
++            if (settings.machlatorHudScaledReadout) {
++                MachlatorNumberField(stringResource(R.string.settings_machlator_hud_jitter_ms), settings.machlatorHudFrameTimeJitterMs, 0f, 20f) {
++                    onSettingsChange(settings.copy(machlatorHudFrameTimeJitterMs = it))
++                }
+             }
+         }
+-    }
+-    if (settings.machlatorHudScaledReadout) {
++        if (settings.machlatorHudScaledReadout) {
++            NumberSlider(
++                label = stringResource(R.string.settings_machlator_hud_interval),
++                value = settings.machlatorHudUpdateIntervalMs.toFloat(),
++                min = 250f,
++                max = 3000f,
++                step = 50f,
++                unit = "ms",
++            ) { onSettingsChange(settings.copy(machlatorHudUpdateIntervalMs = it.toInt())) }
++        }
+         NumberSlider(
+-            label = stringResource(R.string.settings_machlator_hud_interval),
+-            value = settings.machlatorHudUpdateIntervalMs.toFloat(),
+-            min = 250f,
+-            max = 3000f,
+-            step = 50f,
+-            unit = "ms",
+-        ) { viewModel.updateSettings(settings.copy(machlatorHudUpdateIntervalMs = it.toInt())) }
+-    }
+-    NumberSlider(
+-        label = stringResource(R.string.settings_machlator_hud_size),
+-        value = settings.machlatorHudScale,
+-        min = 0.8f,
+-        max = 1.4f,
+-        step = 0.05f,
+-        valueFormatter = { String.format(Locale.US, "%.2fx", it) },
+-    ) { viewModel.updateSettings(settings.copy(machlatorHudScale = it)) }
+-    NumberSlider(
+-        stringResource(R.string.settings_machlator_hud_bg_opacity),
+-        settings.machlatorHudBgAlpha,
+-        0f, 1f, 0.05f,
+-    ) { viewModel.updateSettings(settings.copy(machlatorHudBgAlpha = it)) }
+-    val corners = listOf(
+-        "top_start" to stringResource(R.string.settings_machlator_hud_corner_top_start),
+-        "top_end" to stringResource(R.string.settings_machlator_hud_corner_top_end),
+-        "bottom_start" to stringResource(R.string.settings_machlator_hud_corner_bottom_start),
+-        "bottom_end" to stringResource(R.string.settings_machlator_hud_corner_bottom_end),
+-    )
+-    ChoiceRow(
+-        stringResource(R.string.settings_machlator_hud_corner),
+-        corners.map { it.second },
+-        corners.firstOrNull { it.first == settings.machlatorHudCorner }?.second ?: corners.first().second,
+-    ) { label ->
+-        corners.firstOrNull { it.second == label }?.first?.let { viewModel.updateSettings(settings.copy(machlatorHudCorner = it)) }
++            label = stringResource(R.string.settings_machlator_hud_size),
++            value = settings.machlatorHudScale,
++            min = 0.8f,
++            max = 1.4f,
++            step = 0.05f,
++            valueFormatter = { String.format(Locale.US, "%.2fx", it) },
++        ) { onSettingsChange(settings.copy(machlatorHudScale = it)) }
+     }
+ }
+ 
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+index f10e533..b1ab5de 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowSettingsScreens.kt
+@@ -1802,9 +1802,6 @@ private fun SettingsContent(
+                     }
+                 }
+             }
+-    CategorySettingsSection(selectedCategory, SettingsCategory.Interface, searchQuery, stringResource(R.string.settings_section_machlator_hud), "interface", "machlator", "hud", "fps", "lsfg", "frame time", "overlay", "pill", "stats") {
+-                MachlatorHudSettingsPanel(settings = settings, viewModel = viewModel)
+-            }
+     CategorySettingsSection(selectedCategory, SettingsCategory.Interface, searchQuery, stringResource(R.string.settings_section_sounds_sessions), "interface", "controller", "sounds", "button", "tone", "session counter", "session report", "quality summary", "intro", "music", "queue") {
+                 SettingSwitch(
+                     label = stringResource(R.string.settings_button_press_tones),
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt
+index 857ea0c..2a9afe0 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamControls.kt
+@@ -806,6 +806,7 @@ internal fun StreamControlsPanel(
+     onStatusBarItemChange: (StreamStatusItem, Boolean) -> Unit,
+     onStatsBackgroundEnabledChange: (Boolean) -> Unit,
+     onStatsBackgroundOpacityChange: (Float) -> Unit,
++    onSettingsChange: (AppSettings) -> Unit,
+     onVibrationToggle: () -> Unit,
+     onTouchLayoutEditingToggle: () -> Unit,
+     onKeyboardOpen: () -> Unit,
+@@ -1316,6 +1317,7 @@ internal fun StreamControlsPanel(
+                     onStatusBarItemChange = onStatusBarItemChange,
+                     onStatsBackgroundEnabledChange = onStatsBackgroundEnabledChange,
+                     onStatsBackgroundOpacityChange = onStatsBackgroundOpacityChange,
++                    onSettingsChange = onSettingsChange,
+                     onButtonTone = onButtonTone,
+                 )
+                 StreamControlsPage.TouchControls -> Unit // Rendered as its own scrollable screen above.
+@@ -2741,6 +2743,7 @@ private fun LazyListScope.statusBarPageItems(
+     onStatusBarItemChange: (StreamStatusItem, Boolean) -> Unit,
+     onStatsBackgroundEnabledChange: (Boolean) -> Unit,
+     onStatsBackgroundOpacityChange: (Float) -> Unit,
++    onSettingsChange: (AppSettings) -> Unit,
+     onButtonTone: () -> Unit,
+ ) {
+     item {
+@@ -2777,6 +2780,9 @@ private fun LazyListScope.statusBarPageItems(
+             )
+         }
+     }
++    if (settings.streamStatsStyle == StreamStatsStyle.MachlatorPill) {
++        item { MachlatorHudSettingsPanel(settings = settings, onSettingsChange = onSettingsChange) }
++    }
+     item {
+         Text(
+             stringResource(R.string.stream_statusbar_drag_hint),
+@@ -2794,9 +2800,9 @@ private fun LazyListScope.statusBarPageItems(
+                 onStatusBarDraggingToggle()
+             },
+             value = onOffLabel(statusBarDragging),
+-            enabled = statsVisible && StreamStatusItem.entries.any {
++            enabled = statsVisible && (settings.streamStatsStyle == StreamStatsStyle.MachlatorPill || StreamStatusItem.entries.any {
+                 it.enabledIn(settings) && (it != StreamStatusItem.TouchControls || touchControlsVisible)
+-            },
++            }),
+         )
+     }
+     item {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
+index e7a22bc..d5a3f3e 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowStreamSurface.kt
+@@ -960,25 +960,8 @@ internal fun StreamScreen(
+                 statsVisible && statusMaxX > 0f &&
+                 statusX in (statusMaxX * 0.25f)..(statusMaxX * 0.75f) && statusY < 48f
+             ) 48 else 8
+-            if (statsVisible && !(state.settings.machlatorHudEnabled && state.settings.machlatorHudHideLegacy)) {
+-                StreamStatsPill(
+-                    streamStats = streamStats,
+-                    streamSettings = requestedStreamSettings,
+-                    style = state.settings.streamStatsStyle,
+-                    metrics = state.settings.streamStatsMetrics,
+-                    sessionStartBatteryPercent = sessionStartBatteryPercent,
+-                    sessionStartedAtMs = sessionStartedAtMs,
+-                    sessionNowMs = timerNowMs,
+-                    backgroundAlpha = state.settings.streamStatsBackgroundAlpha(),
+-                    serverLocation = session.reportedServerZone(),
+-                    keyboardButtonEnabled = !state.settings.hideStreamButtons,
+-                    onKeyboardOpen = openStreamKeyboard,
+-                    touchControlsHidden = touchControlsHidden,
+-                    onTouchControlsToggle = if (touchControlsShortcutAvailable) {
+-                        { touchControlsHidden = !touchControlsHidden }
+-                    } else null,
+-                    touchControlsToggleEnabled = !streamOverlayOpen,
+-                    modifier = streamStatusBarPlacement(statusX, statusY)
++            if (statsVisible) {
++                val statsPillModifier = streamStatusBarPlacement(statusX, statusY)
+                         .then(if (touchControlsShortcutAvailable && !streamOverlayOpen) Modifier.zIndex(1f) else Modifier)
+                         .onSizeChanged { statusPillSize = it }
+                         .then(if (statusBarDragging) Modifier.pointerInput(
+@@ -1003,14 +986,36 @@ internal fun StreamScreen(
+                                 change.consume()
+                                 statusDrag += dragAmount
+                             }
+-                        } else Modifier),
+-                )
+-            }
+-            if (state.settings.machlatorHudEnabled) {
+-                MachlatorFpsHud(
+-                    settings = state.settings,
+-                    liveFps = (streamStats.fps ?: requestedStreamSettings.fps).toFloat(),
+-                )
++                        } else Modifier)
++                if (state.settings.streamStatsStyle == StreamStatsStyle.MachlatorPill) {
++                    MachlatorStatusPill(
++                        settings = state.settings,
++                        liveFps = (streamStats.fps?.takeIf { it > 0 } ?: requestedStreamSettings.fps).toFloat(),
++                        showBackground = state.settings.streamStatsBackgroundEnabled,
++                        bgAlpha = state.settings.streamStatsBackgroundOpacity,
++                        modifier = statsPillModifier,
++                    )
++                } else {
++                    StreamStatsPill(
++                        streamStats = streamStats,
++                        streamSettings = requestedStreamSettings,
++                        style = state.settings.streamStatsStyle,
++                        metrics = state.settings.streamStatsMetrics,
++                        sessionStartBatteryPercent = sessionStartBatteryPercent,
++                        sessionStartedAtMs = sessionStartedAtMs,
++                        sessionNowMs = timerNowMs,
++                        backgroundAlpha = state.settings.streamStatsBackgroundAlpha(),
++                        serverLocation = session.reportedServerZone(),
++                        keyboardButtonEnabled = !state.settings.hideStreamButtons,
++                        onKeyboardOpen = openStreamKeyboard,
++                        touchControlsHidden = touchControlsHidden,
++                        onTouchControlsToggle = if (touchControlsShortcutAvailable) {
++                            { touchControlsHidden = !touchControlsHidden }
++                        } else null,
++                        touchControlsToggleEnabled = !streamOverlayOpen,
++                        modifier = statsPillModifier,
++                    )
++                }
+             }
+             if (recordingPhase == StreamRecorderPhase.Recording) {
+                 Surface(
+@@ -1279,6 +1284,7 @@ internal fun StreamScreen(
+                     onStatsBackgroundOpacityChange = { opacity ->
+                         viewModel.updateSettings(state.settings.copy(streamStatsBackgroundOpacity = opacity))
+                     },
++                    onSettingsChange = { viewModel.updateSettings(it) },
+                     onVibrationToggle = {
+                         viewModel.updateSettings(state.settings.copy(vibrationEnabled = !state.settings.vibrationEnabled))
+                     },
+diff --git a/android/app/src/main/res/values-in/strings.xml b/android/app/src/main/res/values-in/strings.xml
+index 90645a4..c1f277b 100644
+--- a/android/app/src/main/res/values-in/strings.xml
++++ b/android/app/src/main/res/values-in/strings.xml
+@@ -716,11 +716,7 @@
+     <string name="settings_stream_keyboard_button_desc">Menampilkan ikon keyboard ringkas di bilah status stream.</string>
+     <string name="settings_show_stats">Tampilkan bilah status secara default</string>
+     <string name="settings_stats_position">Posisi overlay statistik</string>
+-    <string name="settings_section_machlator_hud">HUD Gaya Machlator</string>
+-    <string name="settings_machlator_hud_enable">HUD FPS gaya Machlator</string>
+     <string name="settings_machlator_hud_enable_desc">Pill ringkas berisi base fps, output fps, dan frame time. Output mengikuti FPS stream langsung; base FPS dan frame time diturunkan atau disimulasikan, bukan hasil pengukuran.</string>
+-    <string name="settings_machlator_hud_hide_legacy">Sembunyikan bilah statistik klasik</string>
+-    <string name="settings_machlator_hud_hide_legacy_desc">Bilah klasik tetap ada di aplikasi dan muncul lagi saat ini dimatikan.</string>
+     <string name="settings_machlator_hud_scaled">Tampilan berskala</string>
+     <string name="settings_machlator_hud_scaled_desc">Menampilkan base ke output. Jika mati, hanya FPS langsung yang tampil.</string>
+     <string name="settings_machlator_hud_link_live">Ikuti FPS langsung</string>
+@@ -739,12 +735,6 @@
+     <string name="settings_machlator_hud_jitter_ms">Variasi frame time (ms)</string>
+     <string name="settings_machlator_hud_interval">Interval pembaruan</string>
+     <string name="settings_machlator_hud_size">Ukuran</string>
+-    <string name="settings_machlator_hud_bg_opacity">Transparansi latar</string>
+-    <string name="settings_machlator_hud_corner">Posisi</string>
+-    <string name="settings_machlator_hud_corner_top_start">Kiri atas</string>
+-    <string name="settings_machlator_hud_corner_top_end">Kanan atas</string>
+-    <string name="settings_machlator_hud_corner_bottom_start">Kiri bawah</string>
+-    <string name="settings_machlator_hud_corner_bottom_end">Kanan bawah</string>
+     <string name="settings_hide_server_selector">Sembunyikan pemilih server</string>
+     <string name="settings_button_press_tones">Nada tekan tombol</string>
+     <string name="settings_button_press_tones_desc">Memutar nada UI singkat untuk navigasi controller dan tekan kontrol di layar.</string>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 5431df2..699f781 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -739,11 +739,7 @@
+     <string name="settings_stream_keyboard_button_desc">Shows a compact keyboard icon in the stream status bar.</string>
+     <string name="settings_show_stats">Show status bar by default</string>
+     <string name="settings_stats_position">Stats overlay position</string>
+-    <string name="settings_section_machlator_hud">Machlator Style HUD</string>
+-    <string name="settings_machlator_hud_enable">Machlator style FPS HUD</string>
+     <string name="settings_machlator_hud_enable_desc">Compact pill with base fps, output fps and frame time. Output follows the live stream FPS; base FPS and frame time are derived or simulated, not measured.</string>
+-    <string name="settings_machlator_hud_hide_legacy">Hide the classic stats bar</string>
+-    <string name="settings_machlator_hud_hide_legacy_desc">The classic bar stays in the app and comes back when this is off.</string>
+     <string name="settings_machlator_hud_scaled">Scaled readout</string>
+     <string name="settings_machlator_hud_scaled_desc">Shows base to output. Off shows the live FPS only.</string>
+     <string name="settings_machlator_hud_link_live">Follow live FPS</string>
+@@ -762,12 +758,6 @@
+     <string name="settings_machlator_hud_jitter_ms">Frame time jitter (ms)</string>
+     <string name="settings_machlator_hud_interval">Update interval</string>
+     <string name="settings_machlator_hud_size">Size</string>
+-    <string name="settings_machlator_hud_bg_opacity">Background opacity</string>
+-    <string name="settings_machlator_hud_corner">Position</string>
+-    <string name="settings_machlator_hud_corner_top_start">Top left</string>
+-    <string name="settings_machlator_hud_corner_top_end">Top right</string>
+-    <string name="settings_machlator_hud_corner_bottom_start">Bottom left</string>
+-    <string name="settings_machlator_hud_corner_bottom_end">Bottom right</string>
+     <string name="settings_hide_server_selector">Hide server selector</string>
+     <string name="settings_button_press_tones">Button press tones</string>
+     <string name="settings_button_press_tones_desc">Plays a short UI tone for controller navigation and on-screen control presses.</string>
