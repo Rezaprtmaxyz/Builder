@@ -1,0 +1,29 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 8c27d34e..8005b47d 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -62,8 +62,8 @@ android {
+         buildConfigField("boolean", "LOCAL_APP_LAUNCHER_SUPPORTED", (!buildingPlayReleaseBundle).toString())
+ 
+         ndk {
+-            // Keep legacy Intel TV devices eligible; App Bundles deliver only the matching ABI.
+-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
++            // Phones only: a universal APK carrying four ABIs is roughly four times the native size.
++            abiFilters += listOf("arm64-v8a")
+         }
+ 
+     }
+diff --git a/android/scripts/build_nvst.py b/android/scripts/build_nvst.py
+index 7f6fa37f..034f7718 100644
+--- a/android/scripts/build_nvst.py
++++ b/android/scripts/build_nvst.py
+@@ -29,9 +29,6 @@ if 'CARGO' not in os.environ and (Path.home() / '.cargo/bin/cargo').exists():
+     cargo = str(Path.home() / '.cargo/bin/cargo')
+ for abi, target, clang_target in [
+     ('arm64-v8a', 'aarch64-linux-android', 'aarch64-linux-android'),
+-    ('armeabi-v7a', 'armv7-linux-androideabi', 'armv7a-linux-androideabi'),
+-    ('x86_64', 'x86_64-linux-android', 'x86_64-linux-android'),
+-    ('x86', 'i686-linux-android', 'i686-linux-android'),
+ ]:
+     env = os.environ.copy()
+     suffix = '.cmd' if os.name == 'nt' else ''
