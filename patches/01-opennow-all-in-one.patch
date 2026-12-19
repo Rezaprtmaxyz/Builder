@@ -2233,7 +2233,7 @@ index d38ffa2..2119b2a 100644
          if (stopped || !inputReady) return false
          return try {
 diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
-index 8209bc0..646db33 100644
+index 8209bc0..e51259a 100644
 --- a/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
 +++ b/android/app/src/main/java/com/opencloudgaming/opennow/OpenNowScreens.kt
 @@ -202,6 +202,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
@@ -2288,15 +2288,7 @@ index 8209bc0..646db33 100644
                                      onSearchChange = { query ->
                                          if (state.page == AppPage.Library) viewModel.setLibrarySearch(query)
                                          else viewModel.setCatalogSearch(query)
-@@ -1359,6 +1374,7 @@ private fun MainShell(
-                                         viewModel.openInterfaceSettings()
-                                     },
-                                     onSpaceUiChange = viewModel::setSpaceUiEnabled,
-+                                    onSettingsChange = { viewModel.updateSettings(it) },
-                                     onOpenStreamSettings = viewModel::openStreamSettings,
-                                     musicControl = musicControl,
-                                     showRefreshAction = shouldShowTvRefreshAction(tvProfile, inStream),
-@@ -1568,6 +1584,7 @@ private fun MainShell(
+@@ -1568,6 +1583,7 @@ private fun MainShell(
                              onRemove = onRemove,
                              onAddToLibrary = onAddToLibrary,
                              onDismiss = viewModel::clearSelectedGame,
@@ -2304,7 +2296,7 @@ index 8209bc0..646db33 100644
                          ) else GameDetailsSheet(
                              game = game,
                              favorite = game.id in state.settings.favoriteGameIds,
-@@ -2233,7 +2250,7 @@ internal fun TopBarProfileMenu(
+@@ -2233,7 +2249,7 @@ internal fun TopBarProfileMenu(
      Box {
          Box(
              modifier = Modifier
@@ -2313,7 +2305,7 @@ index 8209bc0..646db33 100644
                  .focusRequester(focusRequester)
                  .then(
                      nextFocusRequester?.let { next ->
-@@ -2252,7 +2269,14 @@ internal fun TopBarProfileMenu(
+@@ -2252,7 +2268,14 @@ internal fun TopBarProfileMenu(
                  },
              contentAlignment = Alignment.Center,
          ) {
