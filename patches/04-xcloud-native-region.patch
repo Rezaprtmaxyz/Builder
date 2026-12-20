@@ -1,0 +1,212 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index d342e0b..14016a4 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -8,11 +8,14 @@ import android.os.Build
+ import android.os.Bundle
+ import android.os.Handler
+ import android.os.Looper
++import android.os.SystemClock
+ import android.view.PixelCopy
+ import android.view.WindowManager
+ import android.webkit.CookieManager
+ import android.webkit.JavascriptInterface
+ import android.webkit.WebChromeClient
++import android.webkit.WebResourceRequest
++import android.webkit.WebResourceResponse
+ import android.webkit.WebView
+ import android.webkit.WebViewClient
+ import android.widget.Toast
+@@ -78,6 +81,17 @@ import kotlin.math.roundToInt
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.suspendCancellableCoroutine
++import okhttp3.MediaType.Companion.toMediaTypeOrNull
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.RequestBody.Companion.toRequestBody
++import org.json.JSONArray
++import org.json.JSONObject
++import java.io.ByteArrayInputStream
++import java.io.IOException
++import java.util.Locale
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicReference
+ 
+ /** Fullscreen xCloud: Microsoft's own web client in a WebView, plus FPS, touch pad and screenshots. */
+ class XcloudActivity : ComponentActivity() {
+@@ -121,6 +135,125 @@ class XcloudBridge(private val sink: (Int) -> Unit) {
+     fun onFps(fps: Int) {
+         main.post { sink(fps) }
+     }
++
++    /** The login POST body, handed over because WebResourceRequest has none; see [XcloudRegionProxy]. */
++    @JavascriptInterface
++    fun stashLoginBody(body: String) {
++        XcloudRegionProxy.stashLoginBody(body)
++    }
++}
++
++/**
++ * Native xCloud region choice. The web client's login (`gssv-play-*.xboxlive.com/v2/login/user`) is replayed
++ * here with OkHttp, so the X-Forwarded-For header is added outside the browser's CORS rules, and the reply is
++ * cut down to JapanEast before the page sees it.
++ *
++ * WebResourceRequest carries no request body, so the page hook in [XCLOUD_SCRIPT] only passes the POST body
++ * across [XcloudBridge.stashLoginBody]. It changes nothing about the request or the reply. Without a stashed
++ * body the request is left alone (null), and the web client simply logs in as before.
++ */
++private object XcloudRegionProxy {
++    private const val REGION = "JapanEast"
++    private const val FORWARDED_FOR = "133.130.100.1"
++    private const val PAGE_ORIGIN = "https://www.xbox.com"
++    private const val BODY_TTL_MS = 30_000L
++
++    private val loginPath = Regex("gssv-play-[a-z0-9-]+\\.xboxlive\\.com/v2/login/user")
++    private val skipRequestHeaders = setOf("host", "content-length", "accept-encoding", "connection", "x-forwarded-for", "cookie")
++    private val skipResponseHeaders = setOf("content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive", "set-cookie")
++
++    private class PendingBody(val text: String, val atMs: Long)
++
++    private val pending = AtomicReference<PendingBody?>(null)
++
++    private val client: OkHttpClient by lazy {
++        OkHttpClient.Builder()
++            .connectTimeout(15, TimeUnit.SECONDS)
++            .readTimeout(30, TimeUnit.SECONDS)
++            .build()
++    }
++
++    fun stashLoginBody(body: String) {
++        pending.set(PendingBody(body, SystemClock.elapsedRealtime()))
++    }
++
++    /** Runs on a WebView IO thread, so blocking here is fine. Null hands the request back to the WebView. */
++    fun intercept(request: WebResourceRequest): WebResourceResponse? {
++        if (!request.method.equals("POST", ignoreCase = true)) return null
++        val url = request.url
++        if (url.scheme != "https" || !loginPath.containsMatchIn("${url.host}${url.path}")) return null
++        val body = pending.getAndSet(null)?.takeIf { SystemClock.elapsedRealtime() - it.atMs <= BODY_TTL_MS } ?: return null
++        return try {
++            replay(request, body.text)
++        } catch (_: Exception) {
++            null
++        }
++    }
++
++    private fun replay(request: WebResourceRequest, bodyText: String): WebResourceResponse {
++        val url = request.url.toString()
++        val sent = request.requestHeaders
++        val origin = sent.entries.firstOrNull { it.key.equals("origin", ignoreCase = true) }?.value ?: PAGE_ORIGIN
++        val builder = Request.Builder().url(url)
++        for ((name, value) in sent) {
++            if (name.lowercase(Locale.ROOT) in skipRequestHeaders) continue
++            try {
++                builder.header(name, value)
++            } catch (_: IllegalArgumentException) {
++                // A header OkHttp refuses is dropped rather than failing the login.
++            }
++        }
++        if (sent.keys.none { it.equals("user-agent", ignoreCase = true) }) builder.header("User-Agent", Xcloud.USER_AGENT)
++        if (sent.keys.none { it.equals("origin", ignoreCase = true) }) builder.header("Origin", origin)
++        CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
++        builder.header("X-Forwarded-For", FORWARDED_FOR)
++        val contentType = sent.entries.firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value ?: "application/json"
++        builder.post(bodyText.toRequestBody(contentType.toMediaTypeOrNull()))
++
++        return client.newCall(builder.build()).execute().use { response ->
++            val code = response.code
++            if (code < 100 || code > 599 || code in 300..399) throw IOException("Unsupported status $code")
++            val raw = response.body.string()
++            val text = if (response.isSuccessful) keepRegion(raw) else raw
++            response.headers("Set-Cookie").forEach { CookieManager.getInstance().setCookie(url, it) }
++
++            val headers = linkedMapOf<String, String>()
++            for (name in response.headers.names()) {
++                if (name.lowercase(Locale.ROOT) in skipResponseHeaders) continue
++                headers[name] = response.headers(name).joinToString(", ")
++            }
++            // The browser still applies CORS to a response we hand back: name the page's origin explicitly.
++            val allowOrigin = headers.keys.firstOrNull { it.equals("access-control-allow-origin", ignoreCase = true) }
++            if (allowOrigin == null || headers[allowOrigin] == "*") {
++                if (allowOrigin != null) headers.remove(allowOrigin)
++                headers["Access-Control-Allow-Origin"] = origin
++            }
++            if (headers.keys.none { it.equals("access-control-allow-credentials", ignoreCase = true) }) {
++                headers["Access-Control-Allow-Credentials"] = "true"
++            }
++
++            val serverType = response.header("Content-Type")
++            val mime = if (serverType == null || serverType.contains("json", ignoreCase = true)) "application/json" else serverType.substringBefore(';').trim()
++            val reason = response.message.ifBlank { if (response.isSuccessful) "OK" else "Error" }
++            WebResourceResponse(mime, "UTF-8", code, reason, headers, ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)))
++        }
++    }
++
++    /** Keeps only the JapanEast entries of offeringSettings.regions, the first one as the default. */
++    private fun keepRegion(body: String): String {
++        val json = try { JSONObject(body) } catch (_: Exception) { return body }
++        val settings = json.optJSONObject("offeringSettings") ?: return body
++        val regions = settings.optJSONArray("regions") ?: return body
++        val wanted = JSONArray()
++        for (index in 0 until regions.length()) {
++            val region = regions.optJSONObject(index) ?: continue
++            if (region.optString("name") == REGION) wanted.put(region)
++        }
++        if (wanted.length() == 0) return body
++        wanted.getJSONObject(0).put("isDefault", true)
++        settings.put("regions", wanted)
++        return json.toString()
++    }
+ }
+ 
+ // Standard-mapping button bits, matching the browser Gamepad API indices.
+@@ -170,27 +303,22 @@ private const val XCLOUD_SCRIPT = """
+   vp.axes[0]=lx; vp.axes[1]=ly; vp.axes[2]=rx; vp.axes[3]=ry; vp.timestamp=performance.now();
+   if(!announced){ announced=true; try{ var ev=new Event('gamepadconnected'); ev.gamepad=vp; window.dispatchEvent(ev); }catch(e){} }
+  };
+- // Region: keep only JapanEast in the login reply when the account offers it, so the web client
+- // starts the session there. Nothing is changed if JapanEast is missing or the reply is not JSON.
++ // Region: the login POST is replayed natively (XcloudRegionProxy), because a WebView request intercept never
++ // sees a request body. This hook only hands the body over; it changes neither the request nor the reply.
+  var origFetch=window.fetch;
+- window.fetch=function(input){
+-  var p=origFetch.apply(this,arguments);
++ window.fetch=function(input,init){
++  var args=arguments, self=this;
+   try{
+    var u=(typeof input==='string')?input:((input&&input.url)||'');
+-   if(/gssv-play-[a-z0-9-]+\.xboxlive\.com\/v2\/login\/user/.test(u)){
+-    return p.then(function(res){
+-     return res.clone().json().then(function(j){
+-      var r=j&&j.offeringSettings&&j.offeringSettings.regions;
+-      if(r&&r.length){
+-       var jp=r.filter(function(x){return x&&x.name==='JapanEast';});
+-       if(jp.length){ jp[0].isDefault=true; j.offeringSettings.regions=jp; }
+-      }
+-      return new Response(JSON.stringify(j),{status:res.status,statusText:res.statusText,headers:res.headers});
+-     }).catch(function(){return res;});
+-    });
++   if(window.OpenNowXcloud&&/gssv-play-[a-z0-9-]+\.xboxlive\.com\/v2\/login\/user/.test(u)){
++    var b=init&&init.body;
++    if(typeof b==='string'){ window.OpenNowXcloud.stashLoginBody(b); }
++    else if(!b&&input&&typeof input.clone==='function'&&typeof input.text==='function'){
++     return input.clone().text().then(function(t){ window.OpenNowXcloud.stashLoginBody(t); return origFetch.apply(self,args); },function(){ return origFetch.apply(self,args); });
++    }
+    }
+   }catch(e){}
+-  return p;
++  return origFetch.apply(this,arguments);
+  };
+  var lastT=performance.now(), lastV=null;
+  setInterval(function(){
+@@ -262,6 +390,9 @@ private fun createXcloudWebView(context: Context, bridge: XcloudBridge): WebView
+     addJavascriptInterface(bridge, "OpenNowXcloud")
+     webChromeClient = WebChromeClient()
+     webViewClient = object : WebViewClient() {
++        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
++            XcloudRegionProxy.intercept(request)
++
+         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+             view.evaluateJavascript(XCLOUD_SCRIPT, null)
+         }
