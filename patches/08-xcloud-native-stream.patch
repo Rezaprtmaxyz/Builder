@@ -1,0 +1,1076 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
+index fd5cb47..91c6917 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
+@@ -67,6 +67,28 @@ internal object Xcloud {
+         }
+     }
+ 
++    /**
++     * Starts a native stream (session API + WebRTC, no WebView) for a catalogue title. With no native login at all the
++     * user is sent to [XcloudAuth.launchLogin]; an expired gsToken is renewed inside the player, which falls back to
++     * the same login screen if the stored tokens are dead.
++     */
++    fun play(context: Context, productId: String, title: String?) {
++        if (XcloudAuth.status(context) == XcloudAuthStatus.SIGNED_OUT) {
++            Toast.makeText(context, "Login xCloud dulu untuk main", Toast.LENGTH_LONG).show()
++            XcloudAuth.launchLogin(context)
++            return
++        }
++        try {
++            val intent = Intent(context, XcloudActivity::class.java)
++                .putExtra(XcloudActivity.EXTRA_PRODUCT_ID, productId)
++                .putExtra(XcloudActivity.EXTRA_TITLE, title)
++            if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++            context.startActivity(intent)
++        } catch (error: Exception) {
++            Toast.makeText(context, "Tidak bisa membuka xCloud", Toast.LENGTH_LONG).show()
++        }
++    }
++
+     /** Heuristic: a Microsoft account auth cookie exists for the sign-in or xbox.com hosts. */
+     fun isLoggedIn(): Boolean = runCatching {
+         val manager = CookieManager.getInstance()
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index 14016a4..be159ac 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -31,8 +31,11 @@ import androidx.compose.foundation.gestures.awaitEachGesture
+ import androidx.compose.foundation.gestures.awaitFirstDown
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.BoxScope
++import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.offset
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.size
+@@ -42,11 +45,15 @@ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.outlined.Close
+ import androidx.compose.material.icons.outlined.PhotoCamera
+ import androidx.compose.material.icons.outlined.SportsEsports
++import androidx.compose.material3.Button
++import androidx.compose.material3.ButtonDefaults
++import androidx.compose.material3.CircularProgressIndicator
+ import androidx.compose.material3.Icon
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.DisposableEffect
++import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableIntStateOf
+ import androidx.compose.runtime.mutableStateOf
+@@ -66,6 +73,7 @@ import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.unit.IntOffset
+ import androidx.compose.ui.unit.dp
+@@ -78,9 +86,15 @@ import kotlin.coroutines.resume
+ import kotlin.coroutines.resumeWithException
+ import kotlin.math.hypot
+ import kotlin.math.roundToInt
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.currentCoroutineContext
+ import kotlinx.coroutines.delay
++import kotlinx.coroutines.isActive
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.suspendCancellableCoroutine
++import kotlinx.coroutines.withContext
+ import okhttp3.MediaType.Companion.toMediaTypeOrNull
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+@@ -91,9 +105,19 @@ import java.io.ByteArrayInputStream
+ import java.io.IOException
+ import java.util.Locale
+ import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicInteger
+ import java.util.concurrent.atomic.AtomicReference
++import org.webrtc.RendererCommon
++import org.webrtc.SurfaceViewRenderer
++import org.webrtc.VideoFrame
++import org.webrtc.VideoSink
++import org.webrtc.VideoTrack
+ 
+-/** Fullscreen xCloud: Microsoft's own web client in a WebView, plus FPS, touch pad and screenshots. */
++/**
++ * Fullscreen xCloud. Given [EXTRA_PRODUCT_ID] it streams natively (session API + WebRTC, see [XcloudNativePlayerScreen]);
++ * otherwise it opens Microsoft's own web client in a WebView, which stays the login and fallback path.
++ * Both modes share the FPS pill, touch pad and screenshots.
++ */
+ class XcloudActivity : ComponentActivity() {
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+@@ -106,8 +130,15 @@ class XcloudActivity : ComponentActivity() {
+             }
+         }
+         hideSystemBars()
++        val productId = intent.getStringExtra(EXTRA_PRODUCT_ID)?.takeIf { it.isNotBlank() }
++        val title = intent.getStringExtra(EXTRA_TITLE)
+         val url = intent.getStringExtra(EXTRA_URL)?.takeIf { it.startsWith("https://") } ?: Xcloud.PLAY_URL
+-        setContent { MaterialTheme { XcloudPlayerScreen(url = url, onExit = ::finish) } }
++        setContent {
++            MaterialTheme {
++                if (productId != null) XcloudNativePlayerScreen(productId = productId, title = title, onExit = ::finish)
++                else XcloudPlayerScreen(url = url, onExit = ::finish)
++            }
++        }
+     }
+ 
+     override fun onWindowFocusChanged(hasFocus: Boolean) {
+@@ -124,6 +155,8 @@ class XcloudActivity : ComponentActivity() {
+ 
+     companion object {
+         const val EXTRA_URL = "xcloud_url"
++        const val EXTRA_PRODUCT_ID = "xcloud_product_id"
++        const val EXTRA_TITLE = "xcloud_title"
+     }
+ }
+ 
+@@ -331,7 +364,8 @@ private const val XCLOUD_SCRIPT = """
+ })();
+ """
+ 
+-private class XcloudVirtualPad(private val send: (String) -> Unit) {
++/** Holds the touch pad state and reports every change as (button mask, left x/y, right x/y). */
++private class XcloudVirtualPad(private val send: (Int, Float, Float, Float, Float) -> Unit) {
+     private var mask = 0
+     private var lx = 0f
+     private var ly = 0f
+@@ -367,7 +401,7 @@ private class XcloudVirtualPad(private val send: (String) -> Unit) {
+         push()
+     }
+ 
+-    private fun push() = send("window.__onxSet&&window.__onxSet($mask,$lx,$ly,$rx,$ry);")
++    private fun push() = send(mask, lx, ly, rx, ry)
+ }
+ 
+ @SuppressLint("SetJavaScriptEnabled")
+@@ -407,15 +441,16 @@ private fun createXcloudWebView(context: Context, bridge: XcloudBridge): WebView
+ @Composable
+ private fun XcloudPlayerScreen(url: String, onExit: () -> Unit) {
+     val context = LocalContext.current
+-    val activity = context as ComponentActivity
+-    val scope = rememberCoroutineScope()
+     val prefs = remember { context.getSharedPreferences("opennow_xcloud", Context.MODE_PRIVATE) }
+     var fps by remember { mutableIntStateOf(0) }
+     var padVisible by remember { mutableStateOf(prefs.getBoolean("pad_visible", true)) }
+-    var capturing by remember { mutableStateOf(false) }
+     var lastBack by remember { mutableStateOf(0L) }
+     val webView = remember { createXcloudWebView(context, XcloudBridge { fps = it }) }
+-    val pad = remember { XcloudVirtualPad { js -> webView.evaluateJavascript(js, null) } }
++    val pad = remember {
++        XcloudVirtualPad { mask, lx, ly, rx, ry ->
++            webView.evaluateJavascript("window.__onxSet&&window.__onxSet($mask,$lx,$ly,$rx,$ry);", null)
++        }
++    }
+ 
+     DisposableEffect(webView) {
+         webView.loadUrl(url)
+@@ -433,6 +468,53 @@ private fun XcloudPlayerScreen(url: String, onExit: () -> Unit) {
+         }
+     }
+ 
++    val captureController = rememberXcloudCapture()
++    val capturing = captureController.capturing
++    val capture = captureController.capture
++
++    Box(Modifier.fillMaxSize().background(Color.Black)) {
++        AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
++        if (!capturing) {
++            if (fps > 0) {
++                Text(
++                    "$fps FPS",
++                    color = PadGlyph,
++                    fontSize = 12.sp,
++                    fontWeight = FontWeight.Medium,
++                    modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 8.dp)
++                        .clip(RoundedCornerShape(50)).background(PadGlass.copy(alpha = 0.7f))
++                        .padding(horizontal = 10.dp, vertical = 4.dp),
++                )
++            }
++            Row(
++                Modifier.align(Alignment.TopCenter).padding(top = 6.dp).clip(RoundedCornerShape(50))
++                    .background(PadGlass.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp),
++                horizontalArrangement = Arrangement.spacedBy(6.dp),
++            ) {
++                BarButton(Icons.Outlined.SportsEsports, "Kontrol sentuh", padVisible) {
++                    padVisible = !padVisible
++                    prefs.edit().putBoolean("pad_visible", padVisible).apply()
++                }
++                BarButton(Icons.Outlined.PhotoCamera, "Screenshot", false, capture)
++                BarButton(Icons.Outlined.Close, "Keluar", false, onExit)
++            }
++            if (padVisible) XcloudTouchPad(pad)
++        }
++    }
++}
++
++/** Screenshot action shared by the WebView and native players; [capturing] hides the overlay for the shot. */
++private class XcloudCaptureController(val capture: () -> Unit, private val state: androidx.compose.runtime.State<Boolean>) {
++    val capturing: Boolean get() = state.value
++}
++
++@Composable
++private fun rememberXcloudCapture(gameTitle: String = "xCloud"): XcloudCaptureController {
++    val context = LocalContext.current
++    val activity = context as ComponentActivity
++    val scope = rememberCoroutineScope()
++    val prefs = remember { context.getSharedPreferences("opennow_xcloud", Context.MODE_PRIVATE) }
++    val capturing = remember { mutableStateOf(false) }
+     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+         if (uri != null && StreamCaptureDestination.rememberFolder(context, uri)) {
+             prefs.edit().putString("capture_folder", uri.toString()).apply()
+@@ -440,7 +522,7 @@ private fun XcloudPlayerScreen(url: String, onExit: () -> Unit) {
+         }
+     }
+     val capture: () -> Unit = capture@{
+-        if (capturing) return@capture
++        if (capturing.value) return@capture
+         val settings = runCatching {
+             loadSettingsWithNvstDefault(context.getSharedPreferences("opennow_native", Context.MODE_PRIVATE).getString("settings", null))
+         }.getOrNull()
+@@ -453,14 +535,14 @@ private fun XcloudPlayerScreen(url: String, onExit: () -> Unit) {
+         }
+         val options = settings?.screenshotEnhanceOptions() ?: ScreenshotEnhanceOptions()
+         scope.launch {
+-            capturing = true
++            capturing.value = true
+             var bitmap: Bitmap? = null
+             try {
+                 delay(150) // let the overlay leave the frame
+                 bitmap = captureWindow(activity)
+                 val output = enhanceStreamScreenshot(bitmap, options)
+                 try {
+-                    saveStreamScreenshot(context, folder, streamCaptureFileName("xCloud", if (options.savePng) "png" else "jpg"), output, options.savePng)
++                    saveStreamScreenshot(context, folder, streamCaptureFileName(gameTitle, if (options.savePng) "png" else "jpg"), output, options.savePng)
+                 } finally {
+                     if (output !== bitmap) output.recycle()
+                 }
+@@ -470,38 +552,319 @@ private fun XcloudPlayerScreen(url: String, onExit: () -> Unit) {
+                 Toast.makeText(context, R.string.stream_screenshot_failed, Toast.LENGTH_LONG).show()
+             } finally {
+                 bitmap?.recycle()
+-                capturing = false
++                capturing.value = false
+             }
+         }
+     }
++    return XcloudCaptureController(capture, capturing)
++}
++
++// ------------------------------------------------------------------ native player (session API + WebRTC)
++
++/** Outlives the composition so DELETE /sessions still runs after the activity is gone. */
++private val xcloudCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++
++private const val XCLOUD_KEEPALIVE_MS = 30_000L
++private const val XCLOUD_FIRST_FRAME_TIMEOUT_MS = 30_000L
++
++/** Counts decoded video frames; the player turns the count into the FPS shown by the HUD. */
++private class XcloudFrameCounter : VideoSink {
++    val frames = AtomicInteger()
++
++    override fun onFrame(frame: VideoFrame?) {
++        frames.incrementAndGet()
++    }
++}
++
++private sealed interface XcloudNativeState {
++    data class Loading(val message: String) : XcloudNativeState
++    data class Failed(val message: String, val needsLogin: Boolean = false) : XcloudNativeState
++    object Streaming : XcloudNativeState
++}
++
++/**
++ * One native play: ensureGsSession -> resolve title -> startPlay -> awaitReady -> negotiate, then keepalive until
++ * cancelled. [release] undoes it in the order WebRTC needs (renderer before the peer's EGL context, then the server session).
++ */
++private class XcloudNativeSession(private val context: Context) {
++    val peer = mutableStateOf<XcloudWebRtcPeer?>(null)
++    val frameCounter = XcloudFrameCounter()
++
++    private var client: XcloudSessionClient? = null
++    private var session: XcloudSession? = null
++    private var renderer: SurfaceViewRenderer? = null
++    private var attachedTrack: VideoTrack? = null
++
++    /** Returns once ICE is connected; the caller then runs [keepAlive]. */
++    suspend fun connect(productId: String, onStatus: (String) -> Unit) {
++        onStatus("Masuk ke akun xCloud...")
++        val gs = XcloudAuth.ensureGsSession(context)
++        val sessionClient = XcloudSessionClient(gs)
++        onStatus("Mencari game di ${gs.region}...")
++        val titleId = sessionClient.resolveTitleId(productId) ?: productId
++        onStatus("Membuat sesi stream...")
++        val created = sessionClient.startPlay(titleId)
++        client = sessionClient
++        session = created
++        sessionClient.awaitReady(created) { state -> onStatus(statusText(state)) }
++        onStatus("Menyambung stream...")
++        val webRtc = withContext(Dispatchers.Default) { XcloudWebRtcPeer(context) }
++        peer.value = webRtc
++        sessionClient.negotiate(created, webRtc)
++    }
++
++    suspend fun keepAlive() {
++        val sessionClient = client ?: return
++        val current = session ?: return
++        while (currentCoroutineContext().isActive) {
++            delay(XCLOUD_KEEPALIVE_MS)
++            sessionClient.sendKeepalive(current)
++        }
++    }
++
++    /**
++     * Initialises [view] on the peer's EGL context and wires the decoded video into it and the frame counter;
++     * [onFirstFrame] fires once the renderer draws. Call it before [view] joins the window: a SurfaceViewRenderer
++     * that was created before init never gets its EGL surface.
++     */
++    fun attachRenderer(view: SurfaceViewRenderer, onFirstFrame: () -> Unit) {
++        val webRtc = peer.value ?: return
++        if (renderer === view) return
++        view.init(webRtc.eglBase.eglBaseContext, object : RendererCommon.RendererEvents {
++            override fun onFirstFrameRendered() = onFirstFrame()
++            override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
++        })
++        view.setEnableHardwareScaler(false)
++        view.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
++        renderer = view
++        webRtc.onVideoTrack = { track ->
++            attachedTrack = track
++            track.addSink(view)
++            track.addSink(frameCounter)
++        }
++    }
++
++    fun release() {
++        val webRtc = peer.value
++        val renderer = renderer
++        val track = attachedTrack
++        val sessionClient = client
++        val current = session
++        webRtc?.onVideoTrack = null
++        if (track != null) {
++            runCatching { renderer?.let(track::removeSink) }
++            runCatching { track.removeSink(frameCounter) }
++        }
++        runCatching { renderer?.release() }
++        webRtc?.close()
++        this.renderer = null
++        attachedTrack = null
++        peer.value = null
++        if (sessionClient != null && current != null) {
++            xcloudCleanupScope.launch { sessionClient.stop(current) }
++        }
++        client = null
++        session = null
++    }
++
++    private fun statusText(state: String): String = when (state) {
++        "Provisioning", "New" -> "Menyiapkan server xCloud..."
++        "WaitingForResources", "Queued" -> "Menunggu antrean server..."
++        "ReadyToConnect", "Provisioned" -> "Server siap, menyambung..."
++        else -> if (state.isEmpty()) "Menyiapkan server xCloud..." else "Status server: $state"
++    }
++}
++
++private fun xcloudFailure(error: Throwable): XcloudNativeState.Failed = when {
++    error is XcloudAuthException && error.step == "session" ->
++        XcloudNativeState.Failed("Sesi login xCloud habis. Login ulang untuk lanjut.", needsLogin = true)
++    error is XcloudAuthException -> XcloudNativeState.Failed("Login xCloud gagal: ${error.message}")
++    error is XcloudSessionException && (error.httpCode == 401 || error.httpCode == 403) ->
++        XcloudNativeState.Failed("Server menolak token xCloud. Login ulang untuk lanjut.", needsLogin = true)
++    else -> XcloudNativeState.Failed(error.message ?: error.javaClass.simpleName)
++}
++
++@Composable
++private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit: () -> Unit) {
++    val context = LocalContext.current
++    val activity = context as ComponentActivity
++    val prefs = remember { context.getSharedPreferences("opennow_xcloud", Context.MODE_PRIVATE) }
++    val hudSettings = remember {
++        runCatching {
++            loadSettingsWithNvstDefault(context.getSharedPreferences("opennow_native", Context.MODE_PRIVATE).getString("settings", null))
++        }.getOrNull()
++    }
++    val native = remember { XcloudNativeSession(context.applicationContext) }
++    val renderer = remember { SurfaceViewRenderer(context) }
++    val main = remember { Handler(Looper.getMainLooper()) }
++    var state by remember { mutableStateOf<XcloudNativeState>(XcloudNativeState.Loading("Menyiapkan sesi xCloud...")) }
++    var connected by remember { mutableStateOf(false) }
++    var fps by remember { mutableIntStateOf(0) }
++    var padVisible by remember { mutableStateOf(prefs.getBoolean("pad_visible", true)) }
++    var lastBack by remember { mutableStateOf(0L) }
++    val captureController = rememberXcloudCapture(title ?: "xCloud")
++    val capturing = captureController.capturing
++    val webRtcPeer = native.peer.value
++    val pad = remember {
++        XcloudVirtualPad { mask, lx, ly, rx, ry ->
++            native.peer.value?.sendGamepad(XcloudInput.frameFromStandardPad(mask, lx, ly, rx, ry))
++        }
++    }
++
++    // The whole play runs in this one effect, so leaving the screen cancels a pending queue wait too.
++    LaunchedEffect(Unit) {
++        try {
++            native.connect(productId) { message -> state = XcloudNativeState.Loading(message) }
++            if (state !is XcloudNativeState.Streaming) state = XcloudNativeState.Loading("Menunggu video dari server...")
++            connected = true
++            native.keepAlive()
++        } catch (error: Exception) {
++            if (error is kotlinx.coroutines.CancellationException) throw error
++            state = xcloudFailure(error)
++        }
++    }
++    LaunchedEffect(webRtcPeer) {
++        webRtcPeer?.onConnectionLost = {
++            main.post { if (state is XcloudNativeState.Streaming) state = XcloudNativeState.Failed("Koneksi stream terputus.") }
++        }
++    }
++    LaunchedEffect(connected) {
++        if (!connected) return@LaunchedEffect
++        delay(XCLOUD_FIRST_FRAME_TIMEOUT_MS)
++        if (state !is XcloudNativeState.Streaming && state !is XcloudNativeState.Failed) {
++            state = XcloudNativeState.Failed("Video belum muncul setelah 30 detik. Coba lagi.")
++        }
++    }
++    val streaming = state is XcloudNativeState.Streaming
++    LaunchedEffect(streaming) {
++        if (!streaming) return@LaunchedEffect
++        native.frameCounter.frames.set(0)
++        var last = SystemClock.elapsedRealtime()
++        while (true) {
++            delay(1000)
++            val now = SystemClock.elapsedRealtime()
++            val frames = native.frameCounter.frames.getAndSet(0)
++            fps = (frames * 1000f / (now - last).coerceAtLeast(1L)).roundToInt()
++            last = now
++        }
++    }
++    DisposableEffect(Unit) {
++        onDispose {
++            pad.reset()
++            native.release()
++        }
++    }
++    BackHandler {
++        val now = System.currentTimeMillis()
++        if (now - lastBack < 2000L) onExit()
++        else {
++            lastBack = now
++            Toast.makeText(context, "Tekan Back sekali lagi untuk keluar dari xCloud", Toast.LENGTH_SHORT).show()
++        }
++    }
+ 
+     Box(Modifier.fillMaxSize().background(Color.Black)) {
+-        AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
+-        if (!capturing) {
+-            if (fps > 0) {
+-                Text(
+-                    "$fps FPS",
+-                    color = PadGlyph,
+-                    fontSize = 12.sp,
+-                    fontWeight = FontWeight.Medium,
+-                    modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 8.dp)
+-                        .clip(RoundedCornerShape(50)).background(PadGlass.copy(alpha = 0.7f))
+-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+-                )
++        if (webRtcPeer != null) {
++            AndroidView(
++                factory = {
++                    native.attachRenderer(renderer) { main.post { state = XcloudNativeState.Streaming } }
++                    renderer
++                },
++                modifier = Modifier.fillMaxSize(),
++            )
++        }
++        when (val current = state) {
++            is XcloudNativeState.Loading -> XcloudNativeStatus(title, current.message, null, onExit, activity)
++            is XcloudNativeState.Failed -> XcloudNativeStatus(title, current.message, current, onExit, activity)
++            XcloudNativeState.Streaming -> {
++                if (!capturing) {
++                    XcloudNativeHud(hudSettings, fps)
++                    Row(
++                        Modifier.align(Alignment.TopCenter).padding(top = 6.dp).clip(RoundedCornerShape(50))
++                            .background(PadGlass.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp),
++                        horizontalArrangement = Arrangement.spacedBy(6.dp),
++                    ) {
++                        BarButton(Icons.Outlined.SportsEsports, "Kontrol sentuh", padVisible) {
++                            padVisible = !padVisible
++                            prefs.edit().putBoolean("pad_visible", padVisible).apply()
++                        }
++                        BarButton(Icons.Outlined.PhotoCamera, "Screenshot", false, captureController.capture)
++                        BarButton(Icons.Outlined.Close, "Keluar", false, onExit)
++                    }
++                    if (padVisible) XcloudTouchPad(pad)
++                }
+             }
+-            Row(
+-                Modifier.align(Alignment.TopCenter).padding(top = 6.dp).clip(RoundedCornerShape(50))
+-                    .background(PadGlass.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp),
+-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+-            ) {
+-                BarButton(Icons.Outlined.SportsEsports, "Kontrol sentuh", padVisible) {
+-                    padVisible = !padVisible
+-                    prefs.edit().putBoolean("pad_visible", padVisible).apply()
++        }
++    }
++}
++
++/** The same FPS pill as the WebView player, or the Machlator pill when it is on; fed by the video track's frame count. */
++@Composable
++private fun BoxScope.XcloudNativeHud(settings: AppSettings?, fps: Int) {
++    val machlator = settings != null && settings.machlatorHudEnabled
++    val hideLegacy = machlator && settings != null && settings.machlatorHudHideLegacy
++    if (fps > 0 && !hideLegacy) {
++        Text(
++            "$fps FPS",
++            color = PadGlyph,
++            fontSize = 12.sp,
++            fontWeight = FontWeight.Medium,
++            modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 8.dp)
++                .clip(RoundedCornerShape(50)).background(PadGlass.copy(alpha = 0.7f))
++                .padding(horizontal = 10.dp, vertical = 4.dp),
++        )
++    }
++    if (machlator && settings != null) MachlatorFpsHud(settings, fps.toFloat())
++}
++
++/** Black screen with the queue or loading line; on failure also Retry, Login (when the token is dead) and Exit. */
++@Composable
++private fun BoxScope.XcloudNativeStatus(
++    title: String?,
++    message: String,
++    failure: XcloudNativeState.Failed?,
++    onExit: () -> Unit,
++    activity: ComponentActivity,
++) {
++    val context = LocalContext.current
++    Column(
++        Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
++        horizontalAlignment = Alignment.CenterHorizontally,
++        verticalArrangement = Arrangement.spacedBy(12.dp),
++    ) {
++        if (!title.isNullOrBlank()) Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
++        if (failure == null) CircularProgressIndicator(color = PadAccent, modifier = Modifier.size(32.dp))
++        Text(message, color = PadGlyph, fontSize = 14.sp, textAlign = TextAlign.Center)
++        if (failure != null) {
++            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
++                if (failure.needsLogin) {
++                    Button(
++                        onClick = {
++                            XcloudAuth.launchLogin(context)
++                            onExit()
++                        },
++                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
++                        modifier = Modifier.height(40.dp),
++                    ) { Text("Login xCloud") }
++                } else {
++                    Button(
++                        onClick = { activity.recreate() },
++                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
++                        modifier = Modifier.height(40.dp),
++                    ) { Text("Coba lagi") }
+                 }
+-                BarButton(Icons.Outlined.PhotoCamera, "Screenshot", false, capture)
+-                BarButton(Icons.Outlined.Close, "Keluar", false, onExit)
++                Button(
++                    onClick = onExit,
++                    colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.16f), contentColor = Color.White),
++                    modifier = Modifier.height(40.dp),
++                ) { Text("Keluar") }
+             }
+-            if (padVisible) XcloudTouchPad(pad)
++        } else {
++            Button(
++                onClick = onExit,
++                colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.16f), contentColor = Color.White),
++                modifier = Modifier.height(40.dp),
++            ) { Text("Batal") }
+         }
+     }
+ }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudInput.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudInput.kt
+new file mode 100644
+index 0000000..449b4c5
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudInput.kt
+@@ -0,0 +1,163 @@
++package com.opencloudgaming.opennow
++
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import java.util.UUID
++import org.json.JSONArray
++import org.json.JSONObject
++
++/**
++ * Keadaan satu pad virtual untuk satu frame input xCloud. [buttons] memakai bit xCloud (lihat [XcloudInput]),
++ * sumbu -1..1 dengan Y positif ke bawah (seperti Gamepad API), pemicu 0..1.
++ */
++internal data class XcloudPadFrame(
++    val buttons: Int = 0,
++    val leftX: Float = 0f,
++    val leftY: Float = 0f,
++    val rightX: Float = 0f,
++    val rightY: Float = 0f,
++    val leftTrigger: Float = 0f,
++    val rightTrigger: Float = 0f,
++)
++
++/**
++ * Format paket data channel `input` xCloud (protokol "1.0") dan pesan kontrol/pesan yang membuka streamnya.
++ * Semuanya fungsi murni supaya bisa dites tanpa WebRTC. Bentuk paket mengikuti klien web xbox.com/play
++ * dan player komunitas (unknownskl/xbox-xcloud-player); belum dites ke server sungguhan dari lingkungan ini.
++ */
++internal object XcloudInput {
++    // Bit mask tombol di paket gamepad xCloud.
++    const val BTN_NEXUS = 2
++    const val BTN_MENU = 4
++    const val BTN_VIEW = 8
++    const val BTN_A = 16
++    const val BTN_B = 32
++    const val BTN_X = 64
++    const val BTN_Y = 128
++    const val BTN_DPAD_UP = 256
++    const val BTN_DPAD_DOWN = 512
++    const val BTN_DPAD_LEFT = 1024
++    const val BTN_DPAD_RIGHT = 2048
++    const val BTN_LB = 4096
++    const val BTN_RB = 8192
++    const val BTN_L3 = 16384
++    const val BTN_R3 = 32768
++
++    private const val REPORT_GAMEPAD = 2
++    private const val REPORT_CLIENT_METADATA = 8
++    private const val HEADER_SIZE = 14
++    private const val GAMEPAD_FRAME_SIZE = 23
++
++    /** Pesan pertama di channel `message`; server membalas HandshakeAck. */
++    fun handshakeMessage(): String = JSONObject()
++        .put("type", "Handshake")
++        .put("version", "messageV1")
++        .put("id", UUID.randomUUID().toString())
++        .put("cv", "0")
++        .toString()
++
++    fun isHandshakeAck(text: String): Boolean =
++        runCatching { JSONObject(text).optString("type") == "HandshakeAck" }.getOrDefault(false)
++
++    /** Channel `control`: izin akses lalu daftarkan gamepad 0 (ditambah, dilepas, ditambah seperti klien web). */
++    fun controlMessages(): List<String> = listOf(
++        JSONObject().put("message", "authorizationRequest").put("accessKey", "4BDB3609-C1F1-4195-9B37-FEFF45DA8B8E").toString(),
++        gamepadChanged(true),
++        gamepadChanged(false),
++        gamepadChanged(true),
++        keyframeRequest(),
++    )
++
++    private fun gamepadChanged(added: Boolean): String =
++        JSONObject().put("message", "gamepadChanged").put("gamepadIndex", 0).put("wasAdded", added).toString()
++
++    fun keyframeRequest(): String =
++        JSONObject().put("message", "videoKeyframeRequested").put("ifrRequested", true).toString()
++
++    /** Channel `message`: konfigurasi klien yang dikirim setelah handshake. */
++    fun clientConfigMessages(width: Int = 1920, height: Int = 1080): List<String> = listOf(
++        streamMessage("/streaming/systemUi/configuration", JSONObject().put("version", JSONArray(listOf(0, 2, 0))).put("systemUis", JSONArray())),
++        streamMessage("/streaming/properties/clientappinstallidchanged", JSONObject().put("clientAppInstallId", UUID.randomUUID().toString())),
++        streamMessage("/streaming/characteristics/orientationchanged", JSONObject().put("orientation", 0)),
++        streamMessage("/streaming/characteristics/touchinputenabledchanged", JSONObject().put("touchInputEnabled", false)),
++        streamMessage("/streaming/characteristics/clientdevicecapabilities", JSONObject()),
++        streamMessage(
++            "/streaming/characteristics/dimensionschanged",
++            JSONObject()
++                .put("horizontal", width).put("vertical", height)
++                .put("preferredWidth", width).put("preferredHeight", height)
++                .put("safeAreaLeft", 0).put("safeAreaTop", 0)
++                .put("safeAreaRight", width).put("safeAreaBottom", height)
++                .put("supportsCustomResolution", true),
++        ),
++    )
++
++    private fun streamMessage(target: String, content: JSONObject): String = JSONObject()
++        .put("type", "Message")
++        .put("content", content.toString())
++        .put("id", UUID.randomUUID().toString())
++        .put("target", target)
++        .put("cv", "")
++        .toString()
++
++    /** Laporan ClientMetadata (tipe 8): header 14 byte lalu jumlah titik sentuh maksimum. */
++    fun clientMetadataPacket(sequence: Int, timestampMs: Double, maxTouchPoints: Int = 1): ByteArray {
++        val buffer = ByteBuffer.allocate(HEADER_SIZE + 1).order(ByteOrder.LITTLE_ENDIAN)
++        writeHeader(buffer, REPORT_CLIENT_METADATA, sequence, timestampMs)
++        buffer.put(maxTouchPoints.coerceAtLeast(1).toByte())
++        return buffer.array()
++    }
++
++    /** Laporan gamepad (tipe 2) berisi satu frame: header 14 byte, jumlah frame, lalu 23 byte per frame. */
++    fun gamepadPacket(sequence: Int, timestampMs: Double, frame: XcloudPadFrame, gamepadIndex: Int = 0): ByteArray {
++        val buffer = ByteBuffer.allocate(HEADER_SIZE + 1 + GAMEPAD_FRAME_SIZE).order(ByteOrder.LITTLE_ENDIAN)
++        writeHeader(buffer, REPORT_GAMEPAD, sequence, timestampMs)
++        buffer.put(1.toByte())
++        buffer.put(gamepadIndex.toByte())
++        buffer.putShort(frame.buttons.toShort())
++        buffer.putShort(axis(frame.leftX))
++        buffer.putShort(axis(-frame.leftY)) // Y xCloud naik positif, Gamepad API turun positif
++        buffer.putShort(axis(frame.rightX))
++        buffer.putShort(axis(-frame.rightY))
++        buffer.putShort(trigger(frame.leftTrigger))
++        buffer.putShort(trigger(frame.rightTrigger))
++        buffer.putInt(1) // physicality fisik, little-endian
++        buffer.order(ByteOrder.BIG_ENDIAN).putInt(1) // physicality virtual, big-endian seperti klien web
++        return buffer.array()
++    }
++
++    private fun writeHeader(buffer: ByteBuffer, reportType: Int, sequence: Int, timestampMs: Double) {
++        buffer.putShort(reportType.toShort())
++        buffer.putInt(sequence)
++        buffer.putDouble(timestampMs)
++    }
++
++    private fun axis(value: Float): Short = (value.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
++
++    private fun trigger(value: Float): Short = (value.coerceIn(0f, 1f) * 65535f).toInt().toShort()
++
++    /**
++     * Ubah mask tombol gaya Gamepad API (indeks 0..16 seperti [XcloudVirtualPad] di XcloudActivity)
++     * dan sumbu menjadi [XcloudPadFrame]. LT/RT di mask menjadi pemicu penuh.
++     */
++    fun frameFromStandardPad(mask: Int, lx: Float, ly: Float, rx: Float, ry: Float): XcloudPadFrame {
++        fun has(bit: Int) = mask and (1 shl bit) != 0
++        var buttons = 0
++        if (has(0)) buttons = buttons or BTN_A
++        if (has(1)) buttons = buttons or BTN_B
++        if (has(2)) buttons = buttons or BTN_X
++        if (has(3)) buttons = buttons or BTN_Y
++        if (has(4)) buttons = buttons or BTN_LB
++        if (has(5)) buttons = buttons or BTN_RB
++        if (has(8)) buttons = buttons or BTN_VIEW
++        if (has(9)) buttons = buttons or BTN_MENU
++        if (has(10)) buttons = buttons or BTN_L3
++        if (has(11)) buttons = buttons or BTN_R3
++        if (has(12)) buttons = buttons or BTN_DPAD_UP
++        if (has(13)) buttons = buttons or BTN_DPAD_DOWN
++        if (has(14)) buttons = buttons or BTN_DPAD_LEFT
++        if (has(15)) buttons = buttons or BTN_DPAD_RIGHT
++        if (has(16)) buttons = buttons or BTN_NEXUS
++        return XcloudPadFrame(buttons, lx, ly, rx, ry, if (has(6)) 1f else 0f, if (has(7)) 1f else 0f)
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index bd5751e..5db1803 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -3,6 +3,8 @@ package com.opencloudgaming.opennow
+ import android.content.Context
+ import android.os.SystemClock
+ import java.io.IOException
++import java.nio.ByteBuffer
++import java.util.concurrent.atomic.AtomicInteger
+ import java.util.TimeZone
+ import kotlin.coroutines.resume
+ import kotlin.coroutines.resumeWithException
+@@ -19,6 +21,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
+ import org.json.JSONArray
+ import org.json.JSONObject
+ import org.webrtc.DataChannel
++import org.webrtc.DefaultVideoDecoderFactory
++import org.webrtc.DefaultVideoEncoderFactory
++import org.webrtc.EglBase
+ import org.webrtc.IceCandidate
+ import org.webrtc.MediaConstraints
+ import org.webrtc.MediaStream
+@@ -28,6 +33,7 @@ import org.webrtc.PeerConnectionFactory
+ import org.webrtc.RtpReceiver
+ import org.webrtc.RtpTransceiver
+ import org.webrtc.SessionDescription
++import org.webrtc.VideoTrack
+ 
+ /** Gagal bicara dengan server sesi xCloud. [httpCode] terisi bila server membalas dengan status error. */
+ internal class XcloudSessionException(
+@@ -160,6 +166,30 @@ internal class XcloudSessionClient(
+         exchangeIce(session, peer, timeoutMs)
+     }
+ 
++    /**
++     * Katalog Game Pass memakai product id (mis. 9NBLGGH...), sedangkan sesi play memakai title id. GET /v2/titles
++     * di region ini memetakan keduanya. Null bila judulnya tidak ada di daftar region atau daftarnya tidak terbaca;
++     * pemanggil boleh mencoba [productId] apa adanya.
++     */
++    suspend fun resolveTitleId(productId: String): String? {
++        val reply = withContext(Dispatchers.IO) { execute("GET", "/v2/titles", null) }
++        if (reply.code !in 200..299) return null
++        val results = runCatching { JSONObject(reply.text).optJSONArray("results") }.getOrNull() ?: return null
++        for (index in 0 until results.length()) {
++            val item = results.optJSONObject(index) ?: continue
++            val product = item.optJSONObject("details")?.stringOrNull("productId")
++            if (product.equals(productId, ignoreCase = true)) return item.stringOrNull("titleId")
++        }
++        return null
++    }
++
++    /** Menjaga sesi tetap hidup; klien web mengirimnya tiap 30 detik. Galat jaringan diabaikan, polling berikutnya mencoba lagi. */
++    suspend fun sendKeepalive(session: XcloudSession) {
++        withContext(Dispatchers.IO) {
++            runCatching { execute("POST", "${session.sessionPath}/keepalive", "") }
++        }
++    }
++
+     /** Hentikan sesi di server. Galat diabaikan: sesi yang sudah mati bukan masalah saat keluar. */
+     suspend fun stop(session: XcloudSession) {
+         withContext(Dispatchers.IO) {
+@@ -275,9 +305,14 @@ internal class XcloudSessionClient(
+     }
+ }
+ 
++
+ /**
+- * Peer WebRTC dasar untuk [XcloudSessionClient.negotiate]: hanya offer, data channel xCloud, dan penampung ICE.
+- * Belum ada renderer video/audio maupun pengiriman input; itu tahap pemutar berikutnya.
++ * Peer WebRTC untuk [XcloudSessionClient.negotiate]: offer terima-saja (video + audio), empat data channel xCloud,
++ * dan penampung ICE. Audio diputar oleh WebRTC sendiri; video disalurkan ke [onVideoTrack] (renderer di
++ * XcloudActivity). Handshake channel `message` -> `control` -> `input` dijalankan di sini begitu channel terbuka,
++ * dan [sendGamepad] mengirim input pad ke channel `input`.
++ *
++ * [eglBase] milik peer: lepaskan renderer yang memakainya sebelum [close].
+  */
+ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+     private val candidates = Channel<XcloudIceCandidate>(Channel.UNLIMITED)
+@@ -288,13 +323,40 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+     override val localCandidates: ReceiveChannel<XcloudIceCandidate> get() = candidates
+     override val iceConnected: Boolean get() = connected
+ 
++    val eglBase: EglBase = EglBase.create()
++
+     private val factory: PeerConnectionFactory
+     private val connection: PeerConnection
+-    private val channels = ArrayList<DataChannel>()
++    private val channels = HashMap<String, DataChannel>()
++    private val sendLock = Any()
++    private val inputSequence = AtomicInteger(0)
++
++    @Volatile
++    private var inputReady = false
++
++    @Volatile
++    private var closed = false
++
++    private var videoTrack: VideoTrack? = null
++
++    /** Dipanggil di thread WebRTC saat track video server tiba; bila sudah tiba, langsung dipanggil saat dipasang. */
++    var onVideoTrack: ((VideoTrack) -> Unit)? = null
++        set(value) {
++            field = value
++            val existing = synchronized(this) { videoTrack }
++            if (value != null && existing != null) value(existing)
++        }
++
++    /** Koneksi ICE gagal atau tertutup setelah stream berjalan. */
++    @Volatile
++    var onConnectionLost: (() -> Unit)? = null
+ 
+     init {
+         WebRtcRuntime.ensureInitialized(context)
+-        factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
++        factory = PeerConnectionFactory.builder()
++            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
++            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
++            .createPeerConnectionFactory()
+         val iceServers = listOf(
+             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+             PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+@@ -310,6 +372,9 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                 connected = state == PeerConnection.IceConnectionState.CONNECTED ||
+                     state == PeerConnection.IceConnectionState.COMPLETED
++                if (state == PeerConnection.IceConnectionState.FAILED || state == PeerConnection.IceConnectionState.CLOSED) {
++                    if (!closed) onConnectionLost?.invoke()
++                }
+             }
+             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) = Unit
+@@ -324,7 +389,14 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+             override fun onDataChannel(channel: DataChannel?) = Unit
+             override fun onRenegotiationNeeded() = Unit
+             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) = Unit
+-            override fun onTrack(transceiver: RtpTransceiver?) = Unit
++            override fun onTrack(transceiver: RtpTransceiver?) {
++                val track = transceiver?.receiver?.track() ?: return
++                track.setEnabled(true)
++                if (track is VideoTrack) {
++                    synchronized(this@XcloudWebRtcPeer) { videoTrack = track }
++                    onVideoTrack?.invoke(track)
++                }
++            }
+         }) ?: error("Gagal membuat PeerConnection")
+ 
+         // Transceiver terima-saja supaya offer berisi video dan audio, lalu data channel yang dipakai klien web xCloud.
+@@ -342,7 +414,55 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+             ordered = true
+             protocol = protocolName
+         }
+-        connection.createDataChannel(label, init)?.let { channels += it }
++        val channel = connection.createDataChannel(label, init) ?: return
++        channels[label] = channel
++        if (label == "message") {
++            channel.registerObserver(object : DataChannel.Observer {
++                override fun onBufferedAmountChange(previousAmount: Long) = Unit
++
++                override fun onStateChange() {
++                    // Klien web membuka dengan Handshake begitu channel message terbuka.
++                    if (channel.state() == DataChannel.State.OPEN) sendText("message", XcloudInput.handshakeMessage())
++                }
++
++                override fun onMessage(buffer: DataChannel.Buffer?) {
++                    val bytes = buffer?.data?.let { data -> ByteArray(data.remaining()).also { data.get(it) } } ?: return
++                    if (XcloudInput.isHandshakeAck(String(bytes, Charsets.UTF_8))) startSession()
++                }
++            })
++        }
++    }
++
++    /** Setelah HandshakeAck: izin akses + gamepad di control, ClientMetadata di input, lalu konfigurasi klien di message. */
++    private fun startSession() {
++        if (inputReady || closed) return
++        XcloudInput.controlMessages().forEach { sendText("control", it) }
++        sendBinary("input", XcloudInput.clientMetadataPacket(inputSequence.getAndIncrement(), System.nanoTime() / 1_000_000.0))
++        XcloudInput.clientConfigMessages().forEach { sendText("message", it) }
++        inputReady = true
++    }
++
++    /** Kirim keadaan pad terbaru ke channel input. Diabaikan sampai handshake selesai. */
++    fun sendGamepad(frame: XcloudPadFrame) {
++        if (!inputReady || closed) return
++        sendBinary("input", XcloudInput.gamepadPacket(inputSequence.getAndIncrement(), System.nanoTime() / 1_000_000.0, frame))
++    }
++
++    /** Minta keyframe baru, misalnya setelah layar kembali aktif. */
++    fun requestKeyframe() {
++        if (inputReady && !closed) sendText("control", XcloudInput.keyframeRequest())
++    }
++
++    private fun sendText(label: String, text: String) = send(label, text.toByteArray(Charsets.UTF_8), binary = false)
++
++    private fun sendBinary(label: String, bytes: ByteArray) = send(label, bytes, binary = true)
++
++    private fun send(label: String, bytes: ByteArray, binary: Boolean) {
++        val channel = channels[label] ?: return
++        synchronized(sendLock) {
++            if (closed || channel.state() != DataChannel.State.OPEN) return
++            runCatching { channel.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), binary)) }
++        }
+     }
+ 
+     override suspend fun createOffer(): String = suspendCancellableCoroutine { continuation ->
+@@ -389,10 +509,15 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+     }
+ 
+     override fun close() {
++        synchronized(sendLock) { closed = true }
++        inputReady = false
++        onVideoTrack = null
++        onConnectionLost = null
+         candidates.close()
+-        channels.forEach { runCatching { it.close() } }
++        channels.values.forEach { runCatching { it.close() } }
+         runCatching { connection.close() }
+         runCatching { connection.dispose() }
+         runCatching { factory.dispose() }
++        runCatching { eglBase.release() }
+     }
+ }
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudInputTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudInputTest.kt
+new file mode 100644
+index 0000000..a0ae3e3
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudInputTest.kt
+@@ -0,0 +1,66 @@
++package com.opencloudgaming.opennow
++
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class XcloudInputTest {
++    private fun le(bytes: ByteArray) = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
++
++    @Test
++    fun clientMetadataPacketIsHeaderPlusTouchPoints() {
++        val bytes = XcloudInput.clientMetadataPacket(0, 12.5, 1)
++        assertEquals(15, bytes.size)
++        val buffer = le(bytes)
++        assertEquals(8, buffer.getShort(0).toInt())
++        assertEquals(0, buffer.getInt(2))
++        assertEquals(12.5, buffer.getDouble(6), 0.0)
++        assertEquals(1, bytes[14].toInt())
++    }
++
++    @Test
++    fun gamepadPacketMatchesTheWebClientLayout() {
++        val frame = XcloudPadFrame(
++            buttons = XcloudInput.BTN_A or XcloudInput.BTN_DPAD_UP,
++            leftX = 1f, leftY = 1f, rightX = -1f, rightY = 0f,
++            leftTrigger = 0f, rightTrigger = 1f,
++        )
++        val bytes = XcloudInput.gamepadPacket(7, 1.0, frame)
++        assertEquals(14 + 1 + 23, bytes.size)
++        val buffer = le(bytes)
++        assertEquals(2, buffer.getShort(0).toInt())
++        assertEquals(7, buffer.getInt(2))
++        assertEquals(1, bytes[14].toInt()) // frame count
++        assertEquals(0, bytes[15].toInt()) // gamepad index
++        assertEquals(16 or 256, buffer.getShort(16).toInt() and 0xFFFF)
++        assertEquals(32767, buffer.getShort(18).toInt()) // left X
++        assertEquals(-32767, buffer.getShort(20).toInt()) // left Y is inverted
++        assertEquals(-32767, buffer.getShort(22).toInt()) // right X
++        assertEquals(0, buffer.getShort(24).toInt()) // right Y
++        assertEquals(0, buffer.getShort(26).toInt() and 0xFFFF) // left trigger
++        assertEquals(65535, buffer.getShort(28).toInt() and 0xFFFF) // right trigger
++        assertEquals(1, buffer.getInt(30))
++        assertEquals(1, ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN).getInt(34))
++    }
++
++    @Test
++    fun axesAreClampedToTheValidRange() {
++        val bytes = XcloudInput.gamepadPacket(0, 0.0, XcloudPadFrame(leftX = 5f, rightX = -5f))
++        val buffer = le(bytes)
++        assertEquals(32767, buffer.getShort(18).toInt())
++        assertEquals(-32767, buffer.getShort(22).toInt())
++    }
++
++    @Test
++    fun standardPadMaskBecomesXcloudButtons() {
++        val mask = (1 shl 0) or (1 shl 5) or (1 shl 6) or (1 shl 9) or (1 shl 15) or (1 shl 16)
++        val frame = XcloudInput.frameFromStandardPad(mask, 0f, 0f, 0f, 0f)
++        assertEquals(
++            XcloudInput.BTN_A or XcloudInput.BTN_RB or XcloudInput.BTN_MENU or XcloudInput.BTN_DPAD_RIGHT or XcloudInput.BTN_NEXUS,
++            frame.buttons,
++        )
++        assertEquals(1f, frame.leftTrigger, 0f)
++        assertEquals(0f, frame.rightTrigger, 0f)
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
+index 31395ec..df83a24 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
+@@ -90,7 +90,7 @@
+                     SpaceGameTile(game, shownSelectedId == game.id, compact, reduced, showPremiumMarker,
+                         modifier = Modifier.fillMaxWidth().then(if (shownSelectedId == game.id) Modifier.focusRequester(selectedRequester) else Modifier),
+                         onFocused = { if (gfnActive) onFocused(game.id) else xcloudSelectedId = game.id },
+-                        onClick = { if (gfnActive) onSelectGame(game) else Xcloud.launch(context, xcloudLaunchUrl(game.id, game.title)) },
++                        onClick = { if (gfnActive) onSelectGame(game) else Xcloud.play(context, game.id, game.title) },
+                         portraitArtwork = true)
+                 }
+             }
