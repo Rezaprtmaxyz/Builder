@@ -1,0 +1,384 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index 04f99fc..8004604 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -409,6 +409,82 @@ internal object XcloudTitles {
+ 
+ internal data class XcloudIceCandidate(val candidate: String, val sdpMid: String?, val sdpMLineIndex: Int)
+ 
++/**
++ * Bentuk body POST {sessionPath}/ice. Keduanya dibungkus objek `{"iceCandidates": [...]}` seperti klien open-source
++ * (xbox-xcloud-player/Greenlight/XStreaming); array telanjang ditolak server: HTTP 400 InvalidRequestParameter
++ * "Required request parameter is missing or null". Yang beda hanya isi tiap kandidat.
++ */
++internal enum class IceSendFormat(val label: String) {
++    /** `candidate` berawalan `a=` dan `sdpMLineIndex` string, meniru kandidat yang dikirim server. */
++    PREFIXED("iceCandidates+a="),
++
++    /** Bentuk RTCIceCandidate.toJSON di browser: tanpa `a=`, `sdpMLineIndex` angka, plus `usernameFragment` bila ada. */
++    PLAIN("iceCandidates+plain"),
++}
++
++private val ICE_UFRAG = Regex("\\bufrag (\\S+)")
++private val ICE_TYPE = Regex("\\btyp (\\w+)")
++
++internal fun iceCandidateJson(local: XcloudIceCandidate, format: IceSendFormat): JSONObject {
++    val raw = local.candidate.removePrefix("a=")
++    return when (format) {
++        IceSendFormat.PREFIXED -> JSONObject()
++            .put("candidate", "a=$raw")
++            .put("sdpMLineIndex", local.sdpMLineIndex.toString())
++            .put("sdpMid", local.sdpMid ?: "0")
++        IceSendFormat.PLAIN -> JSONObject().put("candidate", raw).put("sdpMid", local.sdpMid ?: "0").put("sdpMLineIndex", local.sdpMLineIndex).also { json ->
++            ICE_UFRAG.find(raw)?.groupValues?.get(1)?.let { json.put("usernameFragment", it) }
++        }
++    }
++}
++
++/** Body ice-send: `{"iceCandidates": [...]}`. Null untuk daftar kosong, supaya tidak pernah mengirim `request` kosong. */
++internal fun buildIceSendBody(candidates: List<XcloudIceCandidate>, format: IceSendFormat): JSONObject? {
++    if (candidates.isEmpty()) return null
++    val array = JSONArray()
++    candidates.forEach { array.put(iceCandidateJson(it, format)) }
++    return JSONObject().put("iceCandidates", array)
++}
++
++/**
++ * Ringkasan struktur body ice-send untuk pesan error: nama key, jumlah kandidat, key tiap kandidat, dan jenis kandidat
++ * (host/srflx/relay). Alamat IP, port, dan ufrag sengaja tidak ikut.
++ */
++internal fun describeIcePayload(body: JSONObject, format: IceSendFormat): String {
++    val keys = body.keys().asSequence().sorted().joinToString(",")
++    val items = body.optJSONArray("iceCandidates") ?: JSONArray()
++    val itemKeys = items.optJSONObject(0)?.keys()?.asSequence()?.sorted()?.joinToString(",").orEmpty()
++    val types = (0 until items.length())
++        .mapNotNull { ICE_TYPE.find(items.optJSONObject(it)?.optString("candidate").orEmpty())?.groupValues?.get(1) }
++        .groupingBy { it }.eachCount().entries.joinToString(", ") { "${it.key}x${it.value}" }
++    return "payload[${format.label}]: keys=[$keys] kandidat=${items.length()} kunciKandidat=[$itemKeys] tipe=[$types]"
++}
++
++/**
++ * Membaca `exchangeResponse` dari GET {sessionPath}/ice: biasanya array JSON kandidat, tetapi objek
++ * `{"iceCandidates"|"candidates": [...]}` atau satu objek kandidat juga diterima. Baris non-kandidat
++ * (`a=end-of-candidates`) dan isi yang bukan JSON dilewati; hasilnya kosong, tidak pernah melempar.
++ */
++internal fun parseIceExchange(exchange: String?): List<XcloudIceCandidate> {
++    if (exchange.isNullOrBlank()) return emptyList()
++    val root = runCatching { org.json.JSONTokener(exchange).nextValue() }.getOrNull()
++    val array: JSONArray = when (root) {
++        is JSONArray -> root
++        is JSONObject -> root.optJSONArray("iceCandidates") ?: root.optJSONArray("candidates")
++            ?: if (root.has("candidate")) JSONArray().put(root) else JSONArray()
++        else -> JSONArray()
++    }
++    val result = ArrayList<XcloudIceCandidate>()
++    for (index in 0 until array.length()) {
++        val item = array.optJSONObject(index) ?: continue
++        val raw = item.stringOrNull("candidate")?.removePrefix("a=") ?: continue
++        if (!raw.startsWith("candidate:")) continue
++        val lineIndex = item.opt("sdpMLineIndex")?.toString()?.toIntOrNull() ?: 0
++        result += XcloudIceCandidate(raw, item.stringOrNull("sdpMid"), lineIndex)
++    }
++    return result
++}
++
+ /**
+  * Sisi WebRTC dari negosiasi. [XcloudSessionClient] hanya mengurus signaling HTTP; peer yang membuat offer dan
+  * menampung kandidat bisa diganti (tes atau pemutar tahap berikutnya) tanpa mengubah klien.
+@@ -451,6 +527,10 @@ internal class XcloudSessionClient(
+     @Volatile
+     private var lastStateInfo: String? = null
+ 
++    /** Bentuk ice-send yang terakhir diterima server; batch berikutnya langsung memakainya. */
++    @Volatile
++    private var iceFormat: IceSendFormat = IceSendFormat.PREFIXED
++
+     private class Reply(val code: Int, val text: String, val xErr: String? = null, val cv: String? = null) {
+         fun json(step: String): JSONObject = try {
+             JSONObject(text)
+@@ -715,18 +795,7 @@ internal class XcloudSessionClient(
+             while (true) {
+                 batch += peer.localCandidates.tryReceive().getOrNull() ?: break
+             }
+-            if (batch.isNotEmpty()) {
+-                val array = JSONArray()
+-                batch.forEach { local ->
+-                    array.put(
+-                        JSONObject()
+-                            .put("candidate", if (local.candidate.startsWith("a=")) local.candidate else "a=${local.candidate}")
+-                            .put("sdpMLineIndex", local.sdpMLineIndex.toString())
+-                            .put("sdpMid", local.sdpMid ?: "0"),
+-                    )
+-                }
+-                request("POST", path, array.toString(), "ice-send", describeSession(session))
+-            }
++            if (batch.isNotEmpty()) sendIceCandidates(session, batch)
+ 
+             val reply = withContext(Dispatchers.IO) { execute("GET", path, null) }
+             if (reply.code == 200) {
+@@ -746,20 +815,36 @@ internal class XcloudSessionClient(
+         }
+     }
+ 
+-    private fun parseRemoteCandidates(exchange: String?): List<XcloudIceCandidate> {
+-        if (exchange.isNullOrBlank()) return emptyList()
+-        val array = runCatching { JSONArray(exchange) }.getOrNull() ?: return emptyList()
+-        val result = ArrayList<XcloudIceCandidate>()
+-        for (index in 0 until array.length()) {
+-            val item = array.optJSONObject(index) ?: continue
+-            val raw = item.stringOrNull("candidate")?.removePrefix("a=") ?: continue
+-            if (!raw.startsWith("candidate:")) continue // a=end-of-candidates dan sejenisnya
+-            val lineIndex = item.opt("sdpMLineIndex")?.toString()?.toIntOrNull() ?: 0
+-            result += XcloudIceCandidate(raw, item.stringOrNull("sdpMid"), lineIndex)
++    /**
++     * POST {sessionPath}/ice dengan body `{"iceCandidates": [...]}` ([buildIceSendBody]). Bila server menjawab 400/422
++     * (validasi), bentuk kandidat lain dicoba sekali; yang diterima diingat untuk batch berikutnya. Kegagalan lain
++     * (401/403, 5xx, jaringan) langsung dilempar. Kalau semua bentuk gagal, pesan error memuat ringkasan struktur payload
++     * ([describeIcePayload]) tiap percobaan, tanpa alamat IP dan tanpa token.
++     */
++    internal suspend fun sendIceCandidates(session: XcloudSession, batch: List<XcloudIceCandidate>) {
++        val path = "${session.sessionPath}/ice"
++        val order = listOf(iceFormat) + IceSendFormat.values().filter { it != iceFormat }
++        val attempts = ArrayList<String>()
++        var last: XcloudSessionException? = null
++        for (format in order) {
++            val body = buildIceSendBody(batch, format) ?: return
++            try {
++                request("POST", path, body.toString(), "ice-send", "${describeSession(session)} ${describeIcePayload(body, format)}")
++                iceFormat = format
++                return
++            } catch (error: XcloudSessionException) {
++                val code = error.httpCode
++                if (code != 400 && code != 422) throw error
++                attempts += "${format.label}: HTTP $code"
++                last = error
++            }
+         }
+-        return result
++        val failure = checkNotNull(last) { "ice-send tanpa percobaan" }
++        throw XcloudSessionException("${failure.message} | dicoba: ${attempts.joinToString("; ")}", failure.httpCode, failure)
+     }
+ 
++    private fun parseRemoteCandidates(exchange: String?): List<XcloudIceCandidate> = parseIceExchange(exchange)
++
+     /** GET berulang sampai 200 dengan isi exchangeResponse; 202/204 berarti server belum punya jawaban. */
+     private suspend fun pollExchange(path: String, step: String, timeoutMs: Long): String {
+         val deadline = SystemClock.elapsedRealtime() + timeoutMs
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudIceTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudIceTest.kt
+new file mode 100644
+index 0000000..35dcea1
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudIceTest.kt
+@@ -0,0 +1,212 @@
++package com.opencloudgaming.opennow
++
++import java.util.concurrent.atomic.AtomicInteger
++import kotlinx.coroutines.runBlocking
++import okhttp3.Interceptor
++import okhttp3.MediaType.Companion.toMediaType
++import okhttp3.OkHttpClient
++import okhttp3.Protocol
++import okhttp3.Response
++import okhttp3.ResponseBody.Companion.toResponseBody
++import okio.Buffer
++import org.json.JSONObject
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Test
++
++class XcloudIceTest {
++    private val host = XcloudIceCandidate("candidate:1 1 udp 2122260223 192.168.1.5 54321 typ host generation 0 ufrag abcd network-id 1", "0", 0)
++    private val srflx = XcloudIceCandidate("a=candidate:2 1 udp 1686052607 203.0.113.9 40000 typ srflx raddr 0.0.0.0 rport 0 generation 0 ufrag abcd", null, 1)
++
++    private val session = XcloudSession("sess-1", "/v5/sessions/cloud/sess-1", "Provisioned")
++    private val gs = XcloudGsSession("gs-token-value", "https://jpe.example.invalid", "JapanEast", 0L)
++
++    private val invalidParameter =
++        """{"code":"InvalidRequestParameter","statusCode":400,"message":"Request validation failed for parameter request. Error: Required request parameter is missing or null."}"""
++
++    private class Sent(val url: String, val body: String)
++
++    /** Klien palsu yang membalas berurutan; balasan terakhir dipakai ulang bila request lebih banyak dari daftar. */
++    private fun clientReplying(replies: List<Pair<Int, String>>, sent: MutableList<Sent>): OkHttpClient {
++        val index = AtomicInteger(0)
++        return OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
++            val request = chain.request()
++            val body = request.body?.let { Buffer().also { buffer -> it.writeTo(buffer) }.readUtf8() }.orEmpty()
++            sent += Sent(request.url.toString(), body)
++            val (code, text) = replies[minOf(index.getAndIncrement(), replies.lastIndex)]
++            Response.Builder()
++                .request(request)
++                .protocol(Protocol.HTTP_1_1)
++                .code(code)
++                .message("test")
++                .header("MS-CV", "cv.ice.0")
++                .body(text.toResponseBody("application/json".toMediaType()))
++                .build()
++        }).build()
++    }
++
++    // ---------------------------------------------------------------- body ice-send
++
++    @Test
++    fun bodyIsAnObjectWithIceCandidatesNeverABareArray() {
++        for (format in IceSendFormat.values()) {
++            val body = buildIceSendBody(listOf(host, srflx), format)
++            assertNotNull(body)
++            assertEquals(setOf("iceCandidates"), body!!.keys().asSequence().toSet())
++            assertEquals(2, body.getJSONArray("iceCandidates").length())
++            assertTrue(body.toString().startsWith("{"))
++        }
++    }
++
++    @Test
++    fun emptyBatchProducesNoBodyInsteadOfAnEmptyRequest() {
++        for (format in IceSendFormat.values()) assertNull(buildIceSendBody(emptyList(), format))
++    }
++
++    @Test
++    fun prefixedCandidatesCarryAPrefixAndStringIndexAndNeverNullFields() {
++        val body = buildIceSendBody(listOf(host, srflx), IceSendFormat.PREFIXED)!!
++        val first = body.getJSONArray("iceCandidates").getJSONObject(0)
++        assertEquals(setOf("candidate", "sdpMLineIndex", "sdpMid"), first.keys().asSequence().toSet())
++        assertEquals("a=${host.candidate}", first.getString("candidate"))
++        assertEquals("0", first.getString("sdpMLineIndex"))
++        // a= yang sudah ada tidak digandakan, dan sdpMid null diganti "0".
++        val second = body.getJSONArray("iceCandidates").getJSONObject(1)
++        assertEquals(srflx.candidate, second.getString("candidate"))
++        assertEquals("1", second.getString("sdpMLineIndex"))
++        assertEquals("0", second.getString("sdpMid"))
++    }
++
++    @Test
++    fun plainCandidatesFollowBrowserToJsonWithUsernameFragment() {
++        val body = buildIceSendBody(listOf(host, srflx), IceSendFormat.PLAIN)!!
++        val first = body.getJSONArray("iceCandidates").getJSONObject(0)
++        assertEquals(setOf("candidate", "sdpMid", "sdpMLineIndex", "usernameFragment"), first.keys().asSequence().toSet())
++        assertEquals(host.candidate, first.getString("candidate"))
++        assertEquals(0, first.getInt("sdpMLineIndex"))
++        assertEquals("abcd", first.getString("usernameFragment"))
++        val second = body.getJSONArray("iceCandidates").getJSONObject(1)
++        assertFalse(second.getString("candidate").startsWith("a="))
++        assertEquals(1, second.getInt("sdpMLineIndex"))
++    }
++
++    @Test
++    fun payloadSummaryNamesStructureAndTypesButNeverAddresses() {
++        val body = buildIceSendBody(listOf(host, host, srflx), IceSendFormat.PREFIXED)!!
++        val summary = describeIcePayload(body, IceSendFormat.PREFIXED)
++        assertTrue(summary, summary.contains("keys=[iceCandidates]"))
++        assertTrue(summary, summary.contains("kandidat=3"))
++        assertTrue(summary, summary.contains("kunciKandidat=[candidate,sdpMLineIndex,sdpMid]"))
++        assertTrue(summary, summary.contains("hostx2"))
++        assertTrue(summary, summary.contains("srflxx1"))
++        assertFalse(summary, summary.contains("192.168.1.5"))
++        assertFalse(summary, summary.contains("203.0.113.9"))
++        assertFalse(summary, summary.contains("abcd"))
++    }
++
++    // ---------------------------------------------------------------- respons GET /ice
++
++    @Test
++    fun exchangeParsesAnArrayOfCandidatesAndSkipsNonCandidateLines() {
++        val exchange = """[{"candidate":"a=candidate:7 1 udp 1 10.0.0.1 1 typ host","sdpMid":"0","sdpMLineIndex":"0"},{"candidate":"a=end-of-candidates","sdpMid":"0","sdpMLineIndex":"0"}]"""
++        val parsed = parseIceExchange(exchange)
++        assertEquals(1, parsed.size)
++        assertEquals("candidate:7 1 udp 1 10.0.0.1 1 typ host", parsed[0].candidate)
++        assertEquals("0", parsed[0].sdpMid)
++        assertEquals(0, parsed[0].sdpMLineIndex)
++    }
++
++    @Test
++    fun exchangeAlsoAcceptsWrappedObjectsAndASingleCandidate() {
++        val wrapped = """{"iceCandidates":[{"candidate":"candidate:1 1 udp 1 10.0.0.1 1 typ host","sdpMid":"audio","sdpMLineIndex":2}]}"""
++        assertEquals(2, parseIceExchange(wrapped).single().sdpMLineIndex)
++        assertEquals("audio", parseIceExchange(wrapped).single().sdpMid)
++        val alt = """{"candidates":[{"candidate":"candidate:1 1 udp 1 10.0.0.1 1 typ host"}]}"""
++        assertEquals(1, parseIceExchange(alt).size)
++        val single = """{"candidate":"a=candidate:1 1 udp 1 10.0.0.1 1 typ host","sdpMLineIndex":"1"}"""
++        assertEquals(1, parseIceExchange(single).single().sdpMLineIndex)
++    }
++
++    @Test
++    fun exchangeNeverThrowsOnEmptyOrBrokenInput() {
++        for (input in listOf(null, "", "   ", "not json", "{}", "[]", "123", "null", """{"candidate":"a=end-of-candidates"}""")) {
++            assertTrue("input=$input", parseIceExchange(input).isEmpty())
++        }
++    }
++
++    // ---------------------------------------------------------------- pengiriman
++
++    @Test
++    fun sendPostsTheWrappedBodyToTheIcePathAndNeverSendsAnEmptyBatch() {
++        val sent = mutableListOf<Sent>()
++        val client = XcloudSessionClient(gs, clientReplying(listOf(200 to "{}"), sent))
++        runBlocking {
++            client.sendIceCandidates(session, emptyList())
++            client.sendIceCandidates(session, listOf(host))
++        }
++        assertEquals(1, sent.size)
++        assertEquals("https://jpe.example.invalid/v5/sessions/cloud/sess-1/ice", sent[0].url)
++        assertEquals(setOf("iceCandidates"), JSONObject(sent[0].body).keys().asSequence().toSet())
++    }
++
++    @Test
++    fun aValidationErrorTriesTheOtherFormatOnceAndRemembersTheWinner() {
++        val sent = mutableListOf<Sent>()
++        val client = XcloudSessionClient(gs, clientReplying(listOf(400 to invalidParameter, 200 to "{}"), sent))
++        runBlocking {
++            client.sendIceCandidates(session, listOf(host))
++            client.sendIceCandidates(session, listOf(srflx))
++        }
++        assertEquals(3, sent.size)
++        val firstCandidate = JSONObject(sent[0].body).getJSONArray("iceCandidates").getJSONObject(0)
++        val retryCandidate = JSONObject(sent[1].body).getJSONArray("iceCandidates").getJSONObject(0)
++        assertTrue(firstCandidate.getString("candidate").startsWith("a="))
++        assertFalse(retryCandidate.getString("candidate").startsWith("a="))
++        // Batch berikutnya langsung memakai bentuk yang diterima, tanpa percobaan ulang.
++        val third = JSONObject(sent[2].body).getJSONArray("iceCandidates").getJSONObject(0)
++        assertFalse(third.getString("candidate").startsWith("a="))
++    }
++
++    @Test
++    fun whenEveryFormatFailsTheErrorCarriesPayloadStructureAndAttemptsButNoAddresses() {
++        val sent = mutableListOf<Sent>()
++        val client = XcloudSessionClient(gs, clientReplying(listOf(400 to invalidParameter), sent))
++        val message = try {
++            runBlocking { client.sendIceCandidates(session, listOf(host, srflx)) }
++            fail("400 di semua bentuk harus dilempar")
++            return
++        } catch (error: XcloudSessionException) {
++            error.message.orEmpty()
++        }
++        assertEquals(2, sent.size)
++        assertTrue(message, message.contains("[ice-send]"))
++        assertTrue(message, message.contains("HTTP 400"))
++        assertTrue(message, message.contains("InvalidRequestParameter"))
++        assertTrue(message, message.contains("MS-CV: cv.ice.0"))
++        assertTrue(message, message.contains("keys=[iceCandidates]"))
++        assertTrue(message, message.contains("kandidat=2"))
++        assertTrue(message, message.contains("dicoba: iceCandidates+a=: HTTP 400; iceCandidates+plain: HTTP 400"))
++        assertFalse(message, message.contains("192.168.1.5"))
++        assertFalse(message, message.contains("203.0.113.9"))
++        assertFalse(message, message.contains("gs-token-value"))
++    }
++
++    @Test
++    fun nonValidationFailuresAreNotRetried() {
++        for (code in listOf(401, 403, 404, 500)) {
++            val sent = mutableListOf<Sent>()
++            val client = XcloudSessionClient(gs, clientReplying(listOf(code to "{}"), sent))
++            try {
++                runBlocking { client.sendIceCandidates(session, listOf(host)) }
++                fail("HTTP $code harus dilempar")
++            } catch (error: XcloudSessionException) {
++                assertEquals(code, error.httpCode)
++            }
++            assertEquals("HTTP $code tidak boleh diulang", 1, sent.size)
++        }
++    }
++}
