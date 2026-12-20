@@ -1,0 +1,1766 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
+index f1d9c8d..bdaee8e 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
+@@ -83,7 +83,7 @@ internal fun SpaceDiscoverCatalog(games: List<GameInfo>, selectedId: String?, gr
+             CatalogSourceToggle(source, onSelect = { source = it })
+             Text(stringResource(R.string.library_count, shownGames.size), color = SpaceMuted, fontSize = 13.sp)
+             Spacer(Modifier.weight(1f))
+-            if (gfnActive) catalogControls()
++            if (gfnActive) catalogControls() else XcloudStreamSettingsEntry()
+         }
+         if (!gfnActive && shownGames.isEmpty()) {
+             XcloudCatalogPanel(
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index e924ea2..2b6d57a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -33,18 +33,23 @@ import androidx.compose.foundation.gestures.awaitFirstDown
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.BoxScope
++import androidx.compose.foundation.layout.BoxWithConstraints
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.offset
+ import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.displayCutout
+ import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.windowInsetsPadding
+ import androidx.compose.foundation.shape.CircleShape
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.outlined.Close
+ import androidx.compose.material.icons.outlined.PhotoCamera
++import androidx.compose.material.icons.outlined.Settings
+ import androidx.compose.material.icons.outlined.SportsEsports
+ import androidx.compose.material3.Button
+ import androidx.compose.material3.ButtonDefaults
+@@ -71,6 +76,9 @@ import androidx.compose.ui.geometry.Size
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.graphics.Shape
+ import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.layout.LayoutCoordinates
++import androidx.compose.ui.layout.onGloballyPositioned
++import androidx.compose.ui.layout.positionInRoot
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.text.font.FontWeight
+@@ -108,6 +116,7 @@ import java.util.Locale
+ import java.util.concurrent.TimeUnit
+ import java.util.concurrent.atomic.AtomicInteger
+ import java.util.concurrent.atomic.AtomicReference
++import org.webrtc.EglBase
+ import org.webrtc.RendererCommon
+ import org.webrtc.SurfaceViewRenderer
+ import org.webrtc.VideoFrame
+@@ -316,9 +325,9 @@ private const val PAD_LEFT = 14
+ private const val PAD_RIGHT = 15
+ private const val PAD_GUIDE = 16
+ 
+-private val PadGlass = Color(0xFF0C0E13)
+-private val PadAccent = Color(0xFF7B6CFF)
+-private val PadGlyph = Color(0xFFE9ECF2)
++internal val PadGlass = Color(0xFF0C0E13)
++internal val PadAccent = Color(0xFF7B6CFF)
++internal val PadGlyph = Color(0xFFE9ECF2)
+ 
+ /**
+  * Runs before the page's own scripts when possible (and again on load; it is idempotent). It merges
+@@ -454,6 +463,7 @@ private fun XcloudPlayerScreen(url: String, onExit: () -> Unit) {
+     var padVisible by remember { mutableStateOf(prefs.getBoolean("pad_visible", true)) }
+     var lastBack by remember { mutableStateOf(0L) }
+     val webView = remember { createXcloudWebView(context, XcloudBridge { fps = it }) }
++    val touchLayout = remember { XcloudTouchLayoutState(prefs) }
+     val pad = remember {
+         XcloudVirtualPad { mask, lx, ly, rx, ry ->
+             webView.evaluateJavascript("window.__onxSet&&window.__onxSet($mask,$lx,$ly,$rx,$ry);", null)
+@@ -506,7 +516,7 @@ private fun XcloudPlayerScreen(url: String, onExit: () -> Unit) {
+                 BarButton(Icons.Outlined.PhotoCamera, "Screenshot", false, capture)
+                 BarButton(Icons.Outlined.Close, "Keluar", false, onExit)
+             }
+-            if (padVisible) XcloudTouchPad(pad)
++            if (padVisible) XcloudTouchPad(pad, touchLayout, false)
+         }
+     }
+ }
+@@ -574,6 +584,7 @@ private val xcloudCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO
+ 
+ private const val XCLOUD_KEEPALIVE_MS = 30_000L
+ private const val XCLOUD_FIRST_FRAME_TIMEOUT_MS = 30_000L
++private const val XCLOUD_STATS_INTERVAL_MS = 2_000L
+ 
+ /** Counts decoded video frames; the player turns the count into the FPS shown by the HUD. */
+ private class XcloudFrameCounter : VideoSink {
+@@ -597,6 +608,12 @@ private sealed interface XcloudNativeState {
+ private class XcloudNativeSession(private val context: Context) {
+     val peer = mutableStateOf<XcloudWebRtcPeer?>(null)
+     val frameCounter = XcloudFrameCounter()
++
++    /** Pengaturan stream saat sesi dibuat: resolusi dan bitrate berlaku untuk sesi ini, FSR diubah langsung lewat [fsrDrawer]. */
++    val streamSettings: XcloudStreamSettings = XcloudStreamPrefs.load(context)
++
++    /** Selalu dipasang di renderer; [XcloudFsrDrawer.enabled] dan [XcloudFsrDrawer.sharpness] berubah live tanpa restart sesi. */
++    val fsrDrawer = XcloudFsrDrawer(streamSettings.fsrEnabled, streamSettings.fsrSharpness)
+     private val audioGuard = XcloudAudioGuard(context)
+ 
+     private var client: XcloudSessionClient? = null
+@@ -655,7 +672,7 @@ private class XcloudNativeSession(private val context: Context) {
+         )
+         onStatus("Menyambung stream...")
+         audioGuard.begin()
+-        val webRtc = withContext(Dispatchers.Default) { XcloudWebRtcPeer(context) }
++        val webRtc = withContext(Dispatchers.Default) { XcloudWebRtcPeer(context, streamSettings) }
+         peer.value = webRtc
+         sessionClient.negotiate(created, webRtc)
+         audioGuard.settleSoon()
+@@ -663,7 +680,7 @@ private class XcloudNativeSession(private val context: Context) {
+ 
+     /** Klien sesi dengan pemasok token /connect: token transfer akun Microsoft, nilainya tidak pernah dilog. */
+     private fun newSessionClient(gs: XcloudGsSession) =
+-        XcloudSessionClient(gs, connectToken = { XcloudAuth.connectToken(context) })
++        XcloudSessionClient(gs, connectToken = { XcloudAuth.connectToken(context) }, streamSettings = streamSettings)
+ 
+     suspend fun keepAlive() {
+         val sessionClient = client ?: return
+@@ -685,9 +702,13 @@ private class XcloudNativeSession(private val context: Context) {
+         view.init(webRtc.eglBase.eglBaseContext, object : RendererCommon.RendererEvents {
+             override fun onFirstFrameRendered() = onFirstFrame()
+             override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) = Unit
+-        })
++        }, EglBase.CONFIG_PLAIN, fsrDrawer)
+         view.setEnableHardwareScaler(false)
++        // Output konsol xCloud dikunci 16:9 oleh server: tampilkan utuh (fit), rata tengah, tidak pernah dipotong.
+         view.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
++        view.setMirror(false)
++        view.scaleX = 1f
++        view.scaleY = 1f
+         renderer = view
+         webRtc.onVideoTrack = { track ->
+             attachedTrack = track
+@@ -758,6 +779,14 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+             native.peer.value?.sendGamepad(XcloudInput.frameFromStandardPad(mask, lx, ly, rx, ry))
+         }
+     }
++    val touchLayout = remember { XcloudTouchLayoutState(prefs) }
++    var fsrEnabled by remember { mutableStateOf(native.streamSettings.fsrEnabled) }
++    var fsrSharpness by remember { mutableStateOf(native.streamSettings.fsrSharpness) }
++    var showSettings by remember { mutableStateOf(false) }
++    var editLayout by remember { mutableStateOf(false) }
++    var frameHeight by remember { mutableIntStateOf(0) }
++    var videoMbps by remember { mutableStateOf<Float?>(null) }
++    var fsrActive by remember { mutableStateOf(false) }
+ 
+     // The whole play runs in this one effect, so leaving the screen cancels a pending queue wait too.
+     LaunchedEffect(Unit) {
+@@ -788,14 +817,32 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+         if (!streaming) return@LaunchedEffect
+         native.frameCounter.frames.set(0)
+         var last = SystemClock.elapsedRealtime()
++        var lastStatsAt = 0L
++        var lastBytes = -1L
++        var lastBytesAt = 0L
+         while (true) {
+             delay(1000)
+             val now = SystemClock.elapsedRealtime()
+             val frames = native.frameCounter.frames.getAndSet(0)
+             fps = (frames * 1000f / (now - last).coerceAtLeast(1L)).roundToInt()
+             last = now
++            fsrActive = native.fsrDrawer.enabled && native.fsrDrawer.active
++            // Diagnostik ringkas: resolusi frame dan laju terima dari getStats, tiap ~2 detik di luar thread utama.
++            if (now - lastStatsAt >= XCLOUD_STATS_INTERVAL_MS) {
++                val stats = withContext(Dispatchers.Default) { native.peer.value?.videoStats() }
++                val at = SystemClock.elapsedRealtime()
++                lastStatsAt = at
++                if (stats != null) {
++                    frameHeight = stats.frameHeight
++                    if (lastBytes >= 0L) videoMbps = XcloudDiagnostics.mbps(stats.bytesReceived - lastBytes, at - lastBytesAt)
++                    lastBytes = stats.bytesReceived
++                    lastBytesAt = at
++                }
++            }
+         }
+     }
++    // Masuk mode ubah posisi: lepas semua tombol yang sedang tertekan supaya tidak ada input yang tersangkut.
++    LaunchedEffect(editLayout) { if (editLayout) pad.reset() }
+     DisposableEffect(Unit) {
+         onDispose {
+             pad.reset()
+@@ -810,6 +857,9 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+             Toast.makeText(context, "Tekan Back sekali lagi untuk keluar dari xCloud", Toast.LENGTH_SHORT).show()
+         }
+     }
++    BackHandler(enabled = editLayout || showSettings) {
++        if (editLayout) editLayout = false else showSettings = false
++    }
+ 
+     Box(Modifier.fillMaxSize().background(Color.Black)) {
+         if (webRtcPeer != null) {
+@@ -818,7 +868,8 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+                     native.attachRenderer(renderer) { main.post { state = XcloudNativeState.Streaming } }
+                     renderer
+                 },
+-                modifier = Modifier.fillMaxSize(),
++                // Takik layar tidak boleh memotong sisi video: gambar 16:9 tampil utuh, sisanya hitam.
++                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
+             )
+         }
+         when (val current = state) {
+@@ -826,7 +877,7 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+             is XcloudNativeState.Failed -> XcloudNativeStatus(title, current.message, current, onExit, activity)
+             XcloudNativeState.Streaming -> {
+                 if (!capturing) {
+-                    XcloudNativeHud(hudSettings, fps)
++                    XcloudNativeHud(hudSettings, fps, XcloudDiagnostics.pillText(fps, frameHeight, videoMbps, fsrActive))
+                     Row(
+                         Modifier.align(Alignment.TopCenter).padding(top = 6.dp).clip(RoundedCornerShape(50))
+                             .background(PadGlass.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp),
+@@ -836,10 +887,42 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+                             padVisible = !padVisible
+                             prefs.edit().putBoolean("pad_visible", padVisible).apply()
+                         }
++                        BarButton(Icons.Outlined.Settings, "Pengaturan stream", showSettings) { showSettings = !showSettings }
+                         BarButton(Icons.Outlined.PhotoCamera, "Screenshot", false, captureController.capture)
+                         BarButton(Icons.Outlined.Close, "Keluar", false, onExit)
+                     }
+-                    if (padVisible) XcloudTouchPad(pad)
++                    if (padVisible) XcloudTouchPad(pad, touchLayout, editLayout)
++                    if (editLayout) {
++                        XcloudLayoutEditOverlay(onDone = { editLayout = false }, onReset = { touchLayout.reset() })
++                    }
++                    if (showSettings) {
++                        XcloudInGameSettingsPanel(
++                            fsrEnabled = fsrEnabled,
++                            sharpness = fsrSharpness,
++                            onFsrChange = { on ->
++                                fsrEnabled = on
++                                native.fsrDrawer.enabled = on
++                                XcloudStreamPrefs.saveFsrEnabled(prefs, on)
++                            },
++                            onSharpnessPreview = { value ->
++                                val next = XcloudStreamSettings.normalizeSharpness(value)
++                                fsrSharpness = next
++                                native.fsrDrawer.sharpness = next
++                            },
++                            onSharpnessCommit = { XcloudStreamPrefs.saveFsrSharpness(prefs, fsrSharpness) },
++                            onEditLayout = {
++                                if (!padVisible) {
++                                    padVisible = true
++                                    prefs.edit().putBoolean("pad_visible", true).apply()
++                                }
++                                showSettings = false
++                                editLayout = true
++                            },
++                            onResetLayout = { touchLayout.reset() },
++                            onClose = { showSettings = false },
++                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 48.dp, bottom = 8.dp),
++                        )
++                    }
+                 }
+             }
+         }
+@@ -848,12 +931,12 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+ 
+ /** The same FPS pill as the WebView player, or the Machlator pill when it is on; fed by the video track's frame count. */
+ @Composable
+-private fun BoxScope.XcloudNativeHud(settings: AppSettings?, fps: Int) {
++private fun BoxScope.XcloudNativeHud(settings: AppSettings?, fps: Int, pillText: String = "$fps FPS") {
+     val machlator = settings != null && settings.machlatorHudEnabled
+     val hideLegacy = machlator && settings != null && settings.machlatorHudHideLegacy
+     if (fps > 0 && !hideLegacy) {
+         Text(
+-            "$fps FPS",
++            pillText,
+             color = PadGlyph,
+             fontSize = 12.sp,
+             fontWeight = FontWeight.Medium,
+@@ -963,45 +1046,133 @@ private suspend fun captureWindow(activity: ComponentActivity): Bitmap {
+     }
+ }
+ 
++/** Dipakai bersama semua kelompok kontrol: posisi tersimpan, status mode ubah posisi, dan ukuran kontainer (piksel). */
++private class PadLayoutEnv(
++    val layout: XcloudTouchLayoutState,
++    val editing: Boolean,
++    val containerWidth: Float,
++    val containerHeight: Float,
++)
++
++/** Kotak sebuah kelompok pada posisi bawaannya (tanpa offset), dalam piksel terhadap layar. */
++private data class PadBounds(val left: Float = 0f, val top: Float = 0f, val width: Float = 0f, val height: Float = 0f)
++
++/**
++ * Satu kelompok kontrol yang bisa digeser. Di luar mode ubah posisi ia hanya menggeser tampilan sebesar offset tersimpan
++ * (nol secara bawaan) dan isinya bekerja persis seperti sebelumnya. Di mode ubah posisi sebuah lapisan menutupi isi,
++ * jadi tombolnya tidak menerima sentuhan (tidak ada input ke data channel) dan jari menggeser kelompok itu. Offset dijepit
++ * setiap kali digambar supaya kotaknya tidak pernah keluar layar.
++ */
++@Composable
++private fun PadGroup(id: String, env: PadLayoutEnv, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
++    var bounds by remember { mutableStateOf(PadBounds()) }
++    var inner by remember { mutableStateOf<LayoutCoordinates?>(null) }
++    fun clamped(x: Float, y: Float): XcloudOffsetFraction =
++        if (bounds.width <= 0f || bounds.height <= 0f) {
++            XcloudOffsetFraction(XcloudTouchLayoutMath.sanitize(x), XcloudTouchLayoutMath.sanitize(y))
++        } else {
++            XcloudTouchLayoutMath.clamp(
++                x, y, bounds.left, bounds.top, bounds.width, bounds.height, env.containerWidth, env.containerHeight,
++            )
++        }
++    Box(
++        modifier
++            // Sebelum offset: melaporkan posisi bawaan, bukan posisi yang sudah digeser.
++            .onGloballyPositioned { coordinates ->
++                val position = coordinates.positionInRoot()
++                bounds = PadBounds(position.x, position.y, coordinates.size.width.toFloat(), coordinates.size.height.toFloat())
++            }
++            .offset {
++                val saved = env.layout.offsetOf(id)
++                val fixed = clamped(saved.x, saved.y)
++                IntOffset((fixed.x * env.containerWidth).roundToInt(), (fixed.y * env.containerHeight).roundToInt())
++            },
++    ) {
++        content()
++        if (env.editing) {
++            val shape = RoundedCornerShape(10.dp)
++            Box(
++                Modifier.matchParentSize()
++                    .clip(shape)
++                    .background(PadAccent.copy(alpha = 0.22f))
++                    .border(1.dp, PadAccent, shape)
++                    .onGloballyPositioned { inner = it }
++                    .pointerInput(id, env.containerWidth, env.containerHeight) {
++                        awaitEachGesture {
++                            val down = awaitFirstDown()
++                            down.consume()
++                            // Posisi dihitung terhadap layar: kotak ini ikut bergerak bersama jari, jadi koordinat lokalnya tidak stabil.
++                            var last = inner?.takeIf { it.isAttached }?.localToRoot(down.position) ?: return@awaitEachGesture
++                            do {
++                                val event = awaitPointerEvent()
++                                val change = event.changes.firstOrNull { it.id == down.id }
++                                if (change != null && change.pressed) {
++                                    val now = inner?.takeIf { it.isAttached }?.localToRoot(change.position) ?: return@awaitEachGesture
++                                    val current = env.layout.offsetOf(id)
++                                    val moved = XcloudTouchLayoutMath.dragged(
++                                        current.x, current.y, now.x - last.x, now.y - last.y,
++                                        env.containerWidth, env.containerHeight,
++                                    )
++                                    val fixed = clamped(moved.x, moved.y)
++                                    env.layout.set(id, fixed.x, fixed.y)
++                                    last = now
++                                    change.consume()
++                                }
++                            } while (change != null && change.pressed)
++                            env.layout.commit(id)
++                        }
++                    },
++            )
++        }
++    }
++}
++
+ @Composable
+-private fun XcloudTouchPad(pad: XcloudVirtualPad) {
++private fun XcloudTouchPad(pad: XcloudVirtualPad, layout: XcloudTouchLayoutState, editing: Boolean) {
+     // A control removed mid-press never sees its release, so let go of everything on the way out.
+     DisposableEffect(pad) { onDispose { pad.reset() } }
+-    Box(Modifier.fillMaxSize()) {
++    BoxWithConstraints(Modifier.fillMaxSize()) {
++        val env = PadLayoutEnv(layout, editing, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+         // Shoulders and triggers, top corners under the HUD.
+         Row(Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 46.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+-            PadButton("LT", 44.dp, 62.dp, RoundedCornerShape(10.dp)) { pad.button(PAD_LT, it) }
+-            PadButton("LB", 44.dp, 62.dp, RoundedCornerShape(10.dp)) { pad.button(PAD_LB, it) }
++            PadGroup("lt", env) { PadButton("LT", 44.dp, 62.dp, RoundedCornerShape(10.dp)) { pad.button(PAD_LT, it) } }
++            PadGroup("lb", env) { PadButton("LB", 44.dp, 62.dp, RoundedCornerShape(10.dp)) { pad.button(PAD_LB, it) } }
+         }
+         Row(Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 46.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+-            PadButton("RB", 44.dp, 62.dp, RoundedCornerShape(10.dp)) { pad.button(PAD_RB, it) }
+-            PadButton("RT", 44.dp, 62.dp, RoundedCornerShape(10.dp)) { pad.button(PAD_RT, it) }
++            PadGroup("rb", env) { PadButton("RB", 44.dp, 62.dp, RoundedCornerShape(10.dp)) { pad.button(PAD_RB, it) } }
++            PadGroup("rt", env) { PadButton("RT", 44.dp, 62.dp, RoundedCornerShape(10.dp)) { pad.button(PAD_RT, it) } }
+         }
+         // Bottom centre: View, Xbox, Menu.
+         Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+-            PadButton("View", 32.dp, 56.dp, CircleShape) { pad.button(PAD_BACK, it) }
+-            PadButton("Xbox", 32.dp, 56.dp, CircleShape) { pad.button(PAD_GUIDE, it) }
+-            PadButton("Menu", 32.dp, 56.dp, CircleShape) { pad.button(PAD_START, it) }
++            PadGroup("view", env) { PadButton("View", 32.dp, 56.dp, CircleShape) { pad.button(PAD_BACK, it) } }
++            PadGroup("xbox", env) { PadButton("Xbox", 32.dp, 56.dp, CircleShape) { pad.button(PAD_GUIDE, it) } }
++            PadGroup("menu", env) { PadButton("Menu", 32.dp, 56.dp, CircleShape) { pad.button(PAD_START, it) } }
+         }
+         // Left cluster: stick (+L3) and d-pad.
+         Row(Modifier.align(Alignment.BottomStart).padding(start = 24.dp, bottom = 22.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Bottom) {
+-            Box {
+-                PadStick(132.dp, "L") { x, y -> pad.left(x, y) }
+-                PadButton("L3", 32.dp, 32.dp, CircleShape, Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-10).dp)) { pad.button(PAD_L3, it) }
++            PadGroup("lstick", env) {
++                Box {
++                    PadStick(132.dp, "L") { x, y -> pad.left(x, y) }
++                    PadButton("L3", 32.dp, 32.dp, CircleShape, Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-10).dp)) { pad.button(PAD_L3, it) }
++                }
+             }
+-            PadDpad(112.dp) { bit, down -> pad.button(bit, down) }
++            PadGroup("dpad", env) { PadDpad(112.dp) { bit, down -> pad.button(bit, down) } }
+         }
+         // Right cluster: stick (+R3) and ABXY.
+         Row(Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 22.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Bottom) {
+-            Box {
+-                PadStick(112.dp, "R") { x, y -> pad.right(x, y) }
+-                PadButton("R3", 32.dp, 32.dp, CircleShape, Modifier.align(Alignment.TopStart).offset(x = (-14).dp, y = (-10).dp)) { pad.button(PAD_R3, it) }
++            PadGroup("rstick", env) {
++                Box {
++                    PadStick(112.dp, "R") { x, y -> pad.right(x, y) }
++                    PadButton("R3", 32.dp, 32.dp, CircleShape, Modifier.align(Alignment.TopStart).offset(x = (-14).dp, y = (-10).dp)) { pad.button(PAD_R3, it) }
++                }
+             }
+-            Box(Modifier.size(144.dp)) {
+-                PadButton("Y", 50.dp, 50.dp, CircleShape, Modifier.align(Alignment.TopCenter)) { pad.button(PAD_Y, it) }
+-                PadButton("A", 50.dp, 50.dp, CircleShape, Modifier.align(Alignment.BottomCenter)) { pad.button(PAD_A, it) }
+-                PadButton("X", 50.dp, 50.dp, CircleShape, Modifier.align(Alignment.CenterStart)) { pad.button(PAD_X, it) }
+-                PadButton("B", 50.dp, 50.dp, CircleShape, Modifier.align(Alignment.CenterEnd)) { pad.button(PAD_B, it) }
++            PadGroup("abxy", env) {
++                Box(Modifier.size(144.dp)) {
++                    PadButton("Y", 50.dp, 50.dp, CircleShape, Modifier.align(Alignment.TopCenter)) { pad.button(PAD_Y, it) }
++                    PadButton("A", 50.dp, 50.dp, CircleShape, Modifier.align(Alignment.BottomCenter)) { pad.button(PAD_A, it) }
++                    PadButton("X", 50.dp, 50.dp, CircleShape, Modifier.align(Alignment.CenterStart)) { pad.button(PAD_X, it) }
++                    PadButton("B", 50.dp, 50.dp, CircleShape, Modifier.align(Alignment.CenterEnd)) { pad.button(PAD_B, it) }
++                }
+             }
+         }
+     }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudFsrDrawer.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudFsrDrawer.kt
+new file mode 100644
+index 0000000..9fc99ab
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudFsrDrawer.kt
+@@ -0,0 +1,128 @@
++package com.opencloudgaming.opennow
++
++import org.webrtc.GlRectDrawer
++import org.webrtc.RendererCommon
++
++/**
++ * Drawer video xCloud dengan FSR 1.0 (EASU + RCAS) yang bisa dinyalakan, dimatikan, dan diatur ketajamannya kapan saja.
++ * Selalu dipasang saat SurfaceViewRenderer di-init, jadi pemain yang masuk dengan FSR mati tetap bisa menyalakannya dari
++ * menu in-game tanpa memulai ulang sesi: [enabled] dan [sharpness] hanya dibaca sekali per frame di thread render.
++ *
++ * Shader dan pipeline-nya memakai ulang [StreamFsrPipeline] milik OpenNOW apa adanya (tidak ada kode GFN yang diubah atau
++ * disalin), termasuk jalur sampling tekstur: tekstur OES (hasil dekode hardware, jalur umum) dan RGB masuk ke FSR.
++ * Frame YUV (dekode software) dan semua frame saat FSR mati lewat [GlRectDrawer] bawaan WebRTC, tanpa shader tambahan.
++ *
++ * FSR yang gagal (error GL sesaat) dicoba lagi sebentar kemudian; hanya kegagalan berulang yang membuatnya mati untuk sisa
++ * sesi, dan selama itu frame tetap tampil lewat [GlRectDrawer], tidak pernah hitam.
++ */
++internal class XcloudFsrDrawer(
++    enabled: Boolean = false,
++    sharpness: Float = XcloudStreamSettings.DEFAULT_FSR_SHARPNESS,
++) : RendererCommon.GlDrawer {
++    @Volatile
++    var enabled: Boolean = enabled
++
++    /** 0..1, makin besar makin tajam (lihat [XcloudStreamSettings.rcasStops]). */
++    @Volatile
++    var sharpness: Float = XcloudStreamSettings.normalizeSharpness(sharpness)
++
++    /** True bila frame terakhir benar-benar lewat FSR; dipakai untuk penanda di pill FPS. */
++    @Volatile
++    var active: Boolean = false
++        private set
++
++    private val passthrough = GlRectDrawer()
++    private var pipeline: StreamFsrPipeline? = null
++    private var failed = false
++    private var failures = 0
++    private var retryAtNanos = 0L
++
++    private inline fun tryFsr(draw: (StreamFsrPipeline) -> Boolean): Boolean {
++        if (!enabled || failed) {
++            active = false
++            return false
++        }
++        if (retryAtNanos != 0L && System.nanoTime() < retryAtNanos) {
++            active = false
++            return false
++        }
++        val drawn = try {
++            draw(pipeline ?: StreamFsrPipeline().also { pipeline = it })
++        } catch (error: RuntimeException) {
++            failures++
++            NativeInputDiagnostics.add("xCloud FSR GL error #$failures: ${error.message}")
++            runCatching { pipeline?.release() }
++            pipeline = null
++            if (failures >= MAX_FAILURES) {
++                failed = true
++                NativeInputDiagnostics.add("xCloud FSR dimatikan untuk sisa sesi setelah error GL berulang")
++            } else {
++                retryAtNanos = System.nanoTime() + RETRY_DELAY_NANOS
++            }
++            false
++        }
++        active = drawn
++        return drawn
++    }
++
++    override fun drawOes(
++        oesTextureId: Int,
++        texMatrix: FloatArray,
++        frameWidth: Int,
++        frameHeight: Int,
++        viewportX: Int,
++        viewportY: Int,
++        viewportWidth: Int,
++        viewportHeight: Int,
++    ) {
++        val stops = XcloudStreamSettings.rcasStops(sharpness)
++        if (tryFsr {
++                it.drawOes(oesTextureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight, stops)
++            }
++        ) return
++        passthrough.drawOes(oesTextureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight)
++    }
++
++    override fun drawRgb(
++        textureId: Int,
++        texMatrix: FloatArray,
++        frameWidth: Int,
++        frameHeight: Int,
++        viewportX: Int,
++        viewportY: Int,
++        viewportWidth: Int,
++        viewportHeight: Int,
++    ) {
++        val stops = XcloudStreamSettings.rcasStops(sharpness)
++        if (tryFsr {
++                it.drawRgb(textureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight, stops)
++            }
++        ) return
++        passthrough.drawRgb(textureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight)
++    }
++
++    override fun drawYuv(
++        yuvTextures: IntArray,
++        texMatrix: FloatArray,
++        frameWidth: Int,
++        frameHeight: Int,
++        viewportX: Int,
++        viewportY: Int,
++        viewportWidth: Int,
++        viewportHeight: Int,
++    ) {
++        active = false
++        passthrough.drawYuv(yuvTextures, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight)
++    }
++
++    override fun release() {
++        runCatching { pipeline?.release() }
++        pipeline = null
++        passthrough.release()
++    }
++
++    private companion object {
++        const val MAX_FAILURES = 3
++        const val RETRY_DELAY_NANOS = 1_000_000_000L
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index 08668fb..b6229c9 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -15,6 +15,7 @@ import kotlinx.coroutines.channels.ReceiveChannel
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.suspendCancellableCoroutine
+ import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeoutOrNull
+ import okhttp3.MediaType.Companion.toMediaType
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+@@ -31,6 +32,7 @@ import org.webrtc.MediaStream
+ import org.webrtc.MediaStreamTrack
+ import org.webrtc.PeerConnection
+ import org.webrtc.PeerConnectionFactory
++import org.webrtc.RTCStatsCollectorCallback
+ import org.webrtc.RtpReceiver
+ import org.webrtc.RtpTransceiver
+ import org.webrtc.SessionDescription
+@@ -182,8 +184,11 @@ internal const val DEVICE_INFO_HEADER = "X-MS-Device-Info"
+ /**
+  * Isi X-MS-Device-Info: struktur `appInfo.env` + `dev` (hw, os, displayInfo, browser) persis klien web, yaitu
+  * `getDeviceInfo()` di xbox-xcloud-player. Tanpa header ini /play bisa dijawab HTTP 500 InternalError.
++ *
++ * Hanya nilai `displayInfo.dimensions` yang bergantung pada [resolution] (Auto dan 1080p: 1920x1080 seperti sebelumnya,
++ * 720p: 1280x720). Nama field, tipe, dan urutannya tidak berubah, jadi bentuk JSON yang sudah lolos HTTP 500 tetap sama.
+  */
+-internal fun xcloudDeviceInfo(): JSONObject {
++internal fun xcloudDeviceInfo(resolution: XcloudResolution = XcloudResolution.AUTO): JSONObject {
+     val env = JSONObject()
+         .put("clientAppId", "www.xbox.com")
+         .put("clientAppType", "browser")
+@@ -197,7 +202,7 @@ internal fun xcloudDeviceInfo(): JSONObject {
+         .put(
+             "displayInfo",
+             JSONObject()
+-                .put("dimensions", JSONObject().put("widthInPixels", 1920).put("heightInPixels", 1080))
++                .put("dimensions", JSONObject().put("widthInPixels", resolution.width).put("heightInPixels", resolution.height))
+                 .put("pixelDensity", JSONObject().put("dpiX", 2).put("dpiY", 2)),
+         )
+         .put("browser", JSONObject().put("browserName", "chrome").put("browserVersion", "125.0"))
+@@ -208,11 +213,15 @@ internal fun xcloudDeviceInfo(): JSONObject {
+  * Semua header request sesi: token, penanda klien, [DEVICE_INFO_HEADER] (JSON ringkas satu baris), Accept, dan
+  * User-Agent. [extra] ditaruh terakhir dan menimpa bila namanya sama (mis. header varian retry /play).
+  */
+-internal fun sessionRequestHeaders(gsToken: String, extra: Map<String, String>): Map<String, String> {
++internal fun sessionRequestHeaders(
++    gsToken: String,
++    extra: Map<String, String>,
++    resolution: XcloudResolution = XcloudResolution.AUTO,
++): Map<String, String> {
+     val headers = LinkedHashMap<String, String>()
+     headers["Authorization"] = "Bearer $gsToken"
+     headers["x-gssv-client"] = "XboxComBrowser"
+-    headers[DEVICE_INFO_HEADER] = xcloudDeviceInfo().toString()
++    headers[DEVICE_INFO_HEADER] = xcloudDeviceInfo(resolution).toString()
+     headers["Accept"] = "application/json"
+     headers["User-Agent"] = Xcloud.USER_AGENT
+     headers.putAll(extra)
+@@ -580,6 +589,8 @@ internal class XcloudSessionClient(
+      * berarti token tidak tersedia; kegagalan mengambilnya dilempar apa adanya (dibungkus [XcloudSessionException]).
+      */
+     private val connectToken: suspend () -> XcloudConnectToken? = { null },
++    /** Pengaturan stream sesi ini; hanya [XcloudStreamSettings.resolution] dipakai di sini (nilai dimensi device info). */
++    private val streamSettings: XcloudStreamSettings = XcloudStreamSettings(),
+ ) {
+     @Volatile
+     private var lastState: String? = null
+@@ -963,7 +974,7 @@ internal class XcloudSessionClient(
+ 
+     private fun execute(method: String, path: String, body: String?, extraHeaders: Map<String, String> = emptyMap()): Reply {
+         val builder = Request.Builder().url(gs.baseUri + path)
+-        sessionRequestHeaders(gs.gsToken, extraHeaders).forEach { (name, value) -> builder.header(name, value) }
++        sessionRequestHeaders(gs.gsToken, extraHeaders, streamSettings.resolution).forEach { (name, value) -> builder.header(name, value) }
+         val httpRequest = when (method) {
+             "GET" -> builder.get()
+             "DELETE" -> builder.delete()
+@@ -992,8 +1003,14 @@ internal class XcloudSessionClient(
+  * dan [sendGamepad] mengirim input pad ke channel `input`.
+  *
+  * [eglBase] milik peer: lepaskan renderer yang memakainya sebelum [close].
++ *
++ * [settings] ikut membentuk offer: H.264 didahulukan untuk 1080p/Auto, dan batas bitrate manual (bila dipilih) disisipkan
++ * ke SDP lewat [XcloudSdp]. Bitrate Auto tidak menambahkan batas apa pun.
+  */
+-internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
++internal class XcloudWebRtcPeer(
++    context: Context,
++    private val settings: XcloudStreamSettings = XcloudStreamSettings(),
++) : XcloudPeer {
+     private val candidates = Channel<XcloudIceCandidate>(Channel.UNLIMITED)
+ 
+     @Volatile
+@@ -1137,6 +1154,26 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+         sendBinary("input", XcloudInput.gamepadPacket(inputSequence.getAndIncrement(), System.nanoTime() / 1_000_000.0, frame))
+     }
+ 
++    /**
++     * Statistik video masuk terbaru (resolusi frame dan total byte) dari getStats, untuk pill diagnostik. Null bila
++     * belum ada `inbound-rtp` video, koneksi sudah ditutup, atau getStats tidak menjawab dalam [STATS_TIMEOUT_MS].
++     */
++    suspend fun videoStats(): XcloudVideoStats? {
++        if (closed) return null
++        return withTimeoutOrNull(STATS_TIMEOUT_MS) {
++            suspendCancellableCoroutine<XcloudVideoStats?> { continuation ->
++                try {
++                    connection.getStats(RTCStatsCollectorCallback { report ->
++                        val stats = report.statsMap.values.firstNotNullOfOrNull { XcloudStatsParser.inboundVideo(it.type, it.members) }
++                        if (continuation.isActive) continuation.resume(stats)
++                    })
++                } catch (error: Exception) {
++                    if (continuation.isActive) continuation.resume(null)
++                }
++            }
++        }
++    }
++
+     /** Minta keyframe baru, misalnya setelah layar kembali aktif. */
+     fun requestKeyframe() {
+         if (inputReady && !closed) sendText("control", XcloudInput.keyframeRequest())
+@@ -1161,15 +1198,28 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+                     continuation.resumeWithException(IllegalStateException("Offer WebRTC kosong"))
+                     return
+                 }
+-                connection.setLocalDescription(object : SimpleSdpObserver() {
+-                    override fun onSetSuccess() {
+-                        continuation.resume(description.description)
+-                    }
+-
+-                    override fun onSetFailure(error: String?) {
+-                        continuation.resumeWithException(IllegalStateException("setLocalDescription gagal: $error"))
+-                    }
+-                }, description)
++                // Pengaturan stream (urutan codec, batas bitrate) diterapkan pada offer; bila gagal atau ditolak WebRTC,
++                // offer asli yang dipakai supaya sesi tidak pernah gagal gara-gara pengaturan.
++                val offered = runCatching { XcloudSdp.applyStreamSettings(description.description, settings) }
++                    .getOrDefault(description.description)
++                val adjusted = if (offered == description.description) description else SessionDescription(description.type, offered)
++
++                fun setLocal(candidate: SessionDescription, fallback: SessionDescription?) {
++                    connection.setLocalDescription(object : SimpleSdpObserver() {
++                        override fun onSetSuccess() {
++                            continuation.resume(candidate.description)
++                        }
++
++                        override fun onSetFailure(error: String?) {
++                            if (fallback != null) {
++                                setLocal(fallback, null)
++                            } else {
++                                continuation.resumeWithException(IllegalStateException("setLocalDescription gagal: $error"))
++                            }
++                        }
++                    }, candidate)
++                }
++                setLocal(adjusted, if (adjusted !== description) description else null)
+             }
+ 
+             override fun onCreateFailure(error: String?) {
+@@ -1210,4 +1260,8 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+         runCatching { audioDeviceModule.release() }
+         runCatching { eglBase.release() }
+     }
++
++    private companion object {
++        const val STATS_TIMEOUT_MS = 1_000L
++    }
+ }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+new file mode 100644
+index 0000000..6921e93
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+@@ -0,0 +1,40 @@
++package com.opencloudgaming.opennow
++
++import android.content.Context
++import android.content.SharedPreferences
++
++/**
++ * Pengaturan stream xCloud di file prefs `opennow_xcloud`, semuanya berawalan `stream_` (lihat [XcloudStreamKeys]).
++ * XcloudAuth.signOut hanya menghapus kunci `auth_`, jadi logout tidak mereset pengaturan ini.
++ */
++internal object XcloudStreamPrefs {
++    const val PREFS_NAME = "opennow_xcloud"
++
++    fun prefs(context: Context): SharedPreferences =
++        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
++
++    fun load(context: Context): XcloudStreamSettings = load(prefs(context))
++
++    fun load(prefs: SharedPreferences): XcloudStreamSettings = XcloudStreamSettings(
++        resolution = XcloudResolution.fromPref(prefs.getString(XcloudStreamKeys.RESOLUTION, null)),
++        bitrateMbps = prefs.getInt(XcloudStreamKeys.BITRATE_MBPS, XcloudStreamSettings.BITRATE_AUTO),
++        fsrEnabled = prefs.getBoolean(XcloudStreamKeys.FSR_ENABLED, false),
++        fsrSharpness = prefs.getFloat(XcloudStreamKeys.FSR_SHARPNESS, XcloudStreamSettings.DEFAULT_FSR_SHARPNESS),
++    ).normalized()
++
++    fun saveResolution(prefs: SharedPreferences, resolution: XcloudResolution) {
++        prefs.edit().putString(XcloudStreamKeys.RESOLUTION, resolution.prefValue).apply()
++    }
++
++    fun saveBitrate(prefs: SharedPreferences, mbps: Int) {
++        prefs.edit().putInt(XcloudStreamKeys.BITRATE_MBPS, XcloudStreamSettings.normalizeBitrate(mbps)).apply()
++    }
++
++    fun saveFsrEnabled(prefs: SharedPreferences, enabled: Boolean) {
++        prefs.edit().putBoolean(XcloudStreamKeys.FSR_ENABLED, enabled).apply()
++    }
++
++    fun saveFsrSharpness(prefs: SharedPreferences, sharpness: Float) {
++        prefs.edit().putFloat(XcloudStreamKeys.FSR_SHARPNESS, XcloudStreamSettings.normalizeSharpness(sharpness)).apply()
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+new file mode 100644
+index 0000000..3368ba7
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+@@ -0,0 +1,287 @@
++package com.opencloudgaming.opennow
++
++import java.util.Locale
++
++/*
++ * Logika murni pengaturan stream xCloud. Berkas ini sengaja tidak mengimpor android.* maupun org.webrtc.*
++ * supaya semuanya bisa dites sebagai unit test JVM biasa (lihat XcloudStreamSettingsTest). Penyimpanan ke
++ * SharedPreferences ada di XcloudStreamPrefs, penggambaran FSR di XcloudFsrDrawer.
++ */
++
++/**
++ * Profil resolusi yang diminta ke server. [AUTO] mempertahankan nilai bawaan patch 01-17 (1920x1080 di
++ * X-MS-Device-Info), jadi memilih Auto tidak mengubah apa pun dari perilaku sebelumnya.
++ */
++internal enum class XcloudResolution(val prefValue: String, val label: String, val width: Int, val height: Int) {
++    AUTO("auto", "Auto", 1920, 1080),
++    P720("720p", "720p", 1280, 720),
++    P1080("1080p", "1080p", 1920, 1080);
++
++    companion object {
++        fun fromPref(value: String?): XcloudResolution = values().firstOrNull { it.prefValue == value } ?: AUTO
++    }
++}
++
++/**
++ * Pengaturan stream xCloud. Resolusi dan bitrate dibaca sekali saat sesi baru dimulai; FSR dan ketajamannya bisa
++ * diubah langsung saat stream berjalan lewat [XcloudFsrDrawer].
++ *
++ * [bitrateMbps] bernilai [BITRATE_AUTO] (0) untuk Auto, selain itu 2..30. [fsrSharpness] 0..1, makin besar makin tajam.
++ */
++internal data class XcloudStreamSettings(
++    val resolution: XcloudResolution = XcloudResolution.AUTO,
++    val bitrateMbps: Int = BITRATE_AUTO,
++    val fsrEnabled: Boolean = false,
++    val fsrSharpness: Float = DEFAULT_FSR_SHARPNESS,
++) {
++    /** Batas bitrate dalam kbps, atau null untuk Auto (tidak ada batas manual yang disisipkan ke SDP). */
++    val bitrateKbps: Int? get() = if (bitrateMbps == BITRATE_AUTO) null else bitrateMbps * 1000
++
++    fun normalized(): XcloudStreamSettings =
++        copy(bitrateMbps = normalizeBitrate(bitrateMbps), fsrSharpness = normalizeSharpness(fsrSharpness))
++
++    companion object {
++        const val BITRATE_AUTO = 0
++        const val BITRATE_MIN_MBPS = 2
++        const val BITRATE_MAX_MBPS = 30
++        val BITRATE_PRESETS: List<Int> = listOf(BITRATE_AUTO, 2, 3, 5, 8, 10, 15, 20, 25, 30)
++
++        /** Setara 0.2 stop RCAS, nilai rekomendasi AMD yang juga dipakai FSR di stream GFN. */
++        const val DEFAULT_FSR_SHARPNESS = 0.9f
++
++        /** Nilai <= 0 berarti Auto; selain itu dijepit ke 2..30 Mbps. */
++        fun normalizeBitrate(mbps: Int): Int =
++            if (mbps <= 0) BITRATE_AUTO else mbps.coerceIn(BITRATE_MIN_MBPS, BITRATE_MAX_MBPS)
++
++        fun normalizeSharpness(value: Float): Float =
++            if (value.isNaN()) DEFAULT_FSR_SHARPNESS else value.coerceIn(0f, 1f)
++
++        /** Ketajaman 0..1 ke satuan "stop" RCAS milik StreamFsrPipeline: 0 paling tajam, 2 paling lembut. */
++        fun rcasStops(sharpness: Float): Float = (1f - normalizeSharpness(sharpness)) * 2f
++    }
++}
++
++/** Nama kunci di file prefs `opennow_xcloud`. Awalan `auth_` sengaja tidak dipakai: logout hanya menghapus `auth_`. */
++internal object XcloudStreamKeys {
++    const val RESOLUTION = "stream_resolution"
++    const val BITRATE_MBPS = "stream_bitrate_mbps"
++    const val FSR_ENABLED = "stream_fsr_enabled"
++    const val FSR_SHARPNESS = "stream_fsr_sharpness"
++    const val TOUCH_PREFIX = "touch_"
++
++    fun touchKey(id: String, axis: Char): String = "$TOUCH_PREFIX${id}_$axis"
++}
++
++/**
++ * Manipulasi SDP untuk offer terima-saja. Semua fungsi mengembalikan SDP dengan akhir baris CRLF, dan mengembalikan
++ * masukan apa adanya bila tidak ada bagian `m=video` atau tidak ada yang perlu diubah.
++ */
++internal object XcloudSdp {
++    private const val CRLF = "\r\n"
++    private val NON_MEDIA_CODECS = setOf("rtx", "red", "ulpfec", "flexfec-03")
++    private val X_GOOGLE_PARAMS = listOf("x-google-max-bitrate", "x-google-start-bitrate", "x-google-min-bitrate")
++
++    /**
++     * H.264 didahulukan untuk 1080p dan Auto; batas bitrate hanya disisipkan bila bitrate manual dipilih
++     * (Auto tidak menyisipkan `b=AS` maupun batas lain).
++     */
++    fun applyStreamSettings(sdp: String, settings: XcloudStreamSettings): String {
++        var result = sdp
++        if (settings.resolution != XcloudResolution.P720) result = preferH264(result)
++        val kbps = settings.bitrateKbps
++        if (kbps != null) result = limitVideoBitrate(result, kbps)
++        return result
++    }
++
++    /**
++     * Menaruh payload H.264 paling depan di baris `m=video` (profil High, lalu Main, lalu sisanya). Tidak ada H.264
++     * di offer berarti perangkat tidak mendukungnya, dan SDP dikembalikan tanpa perubahan.
++     */
++    fun preferH264(sdp: String): String {
++        val all = splitLines(sdp)
++        val section = videoSection(all) ?: return sdp
++        val mLine = all[section.first].split(' ')
++        if (mLine.size < 5) return sdp
++        val payloads = mLine.drop(3)
++        val rank = HashMap<String, Int>()
++        for (index in section.first + 1..section.last) {
++            val line = all[index]
++            if (!line.startsWith("a=rtpmap:")) continue
++            val body = line.removePrefix("a=rtpmap:")
++            val codec = body.substringAfter(' ', "").substringBefore('/')
++            if (codec.equals("H264", ignoreCase = true)) {
++                val payload = body.substringBefore(' ')
++                rank[payload] = profileRank(all, section, payload)
++            }
++        }
++        if (rank.isEmpty()) return sdp
++        val h264 = payloads.filter { it in rank }
++            .sortedWith(compareBy<String>({ rank[it] ?: 2 }, { payloads.indexOf(it) }))
++        val reordered = h264 + payloads.filter { it !in rank }
++        if (reordered == payloads) return sdp
++        all[section.first] = (mLine.take(3) + reordered).joinToString(" ")
++        return joinLines(all)
++    }
++
++    /**
++     * Batas atas bitrate penerimaan: `b=AS:<kbps>` di bagian video (setelah baris `c=`, sesuai urutan RFC 4566) dan
++     * `x-google-max-bitrate` serta `x-google-start-bitrate` di `a=fmtp` tiap codec video. Baris lama dibuang dulu,
++     * jadi hasilnya tidak ganda kalau dipanggil dua kali.
++     */
++    fun limitVideoBitrate(sdp: String, kbps: Int): String {
++        if (kbps <= 0) return sdp
++        val all = splitLines(sdp)
++        val range = videoSection(all) ?: return sdp
++        val head = all.subList(0, range.first).toList()
++        val tail = all.subList(range.last + 1, all.size).toList()
++        val body = all.subList(range.first, range.last + 1).toMutableList()
++
++        body.removeAll { it.startsWith("b=AS:") }
++        var at = 1
++        while (at < body.size && (body[at].startsWith("i=") || body[at].startsWith("c="))) at++
++        body.add(at, "b=AS:$kbps")
++
++        val limits = listOf("x-google-max-bitrate=$kbps", "x-google-start-bitrate=$kbps")
++        for (payload in videoMediaPayloads(body)) {
++            val fmtpIndex = body.indexOfFirst { it.startsWith("a=fmtp:$payload ") }
++            if (fmtpIndex >= 0) {
++                val kept = body[fmtpIndex].substringAfter(' ').split(';').map { it.trim() }.filter { part ->
++                    part.isNotEmpty() && X_GOOGLE_PARAMS.none { part.startsWith("$it=") }
++                }
++                body[fmtpIndex] = "a=fmtp:$payload " + (kept + limits).joinToString(";")
++            } else {
++                val rtpmapIndex = body.indexOfFirst { it.startsWith("a=rtpmap:$payload ") }
++                if (rtpmapIndex >= 0) body.add(rtpmapIndex + 1, "a=fmtp:$payload ${limits.joinToString(";")}")
++            }
++        }
++        return joinLines(head + body + tail)
++    }
++
++    private fun splitLines(sdp: String): MutableList<String> {
++        val parts = sdp.split("\r\n", "\n").toMutableList()
++        while (parts.isNotEmpty() && parts[parts.size - 1].isEmpty()) parts.removeAt(parts.size - 1)
++        return parts
++    }
++
++    private fun joinLines(lines: List<String>): String = lines.joinToString(CRLF) + CRLF
++
++    /** Indeks baris `m=video` sampai sebelum `m=` berikutnya, atau null bila tidak ada bagian video. */
++    private fun videoSection(lines: List<String>): IntRange? {
++        val start = lines.indexOfFirst { it.startsWith("m=video") }
++        if (start < 0) return null
++        var end = lines.size
++        for (index in start + 1 until lines.size) {
++            if (lines[index].startsWith("m=")) {
++                end = index
++                break
++            }
++        }
++        return start until end
++    }
++
++    private fun profileRank(lines: List<String>, section: IntRange, payload: String): Int {
++        val fmtp = lines.subList(section.first, section.last + 1).firstOrNull { it.startsWith("a=fmtp:$payload ") } ?: return 2
++        val id = Regex("profile-level-id=([0-9a-fA-F]{6})").find(fmtp)?.groupValues?.get(1)?.lowercase() ?: return 2
++        return when {
++            id.startsWith("64") -> 0
++            id.startsWith("4d") -> 1
++            else -> 2
++        }
++    }
++
++    private fun videoMediaPayloads(section: List<String>): List<String> {
++        val result = ArrayList<String>()
++        for (line in section) {
++            if (!line.startsWith("a=rtpmap:")) continue
++            val body = line.removePrefix("a=rtpmap:")
++            val codec = body.substringAfter(' ', "").substringBefore('/').lowercase()
++            if (codec.isNotEmpty() && codec !in NON_MEDIA_CODECS) result += body.substringBefore(' ')
++        }
++        return result
++    }
++}
++
++/** Satu cuplikan `inbound-rtp` video dari getStats. */
++internal data class XcloudVideoStats(val frameWidth: Int, val frameHeight: Int, val bytesReceived: Long)
++
++internal object XcloudStatsParser {
++    /** Mengambil statistik video masuk dari satu entri RTCStats; null bila entri itu bukan `inbound-rtp` video. */
++    fun inboundVideo(type: String?, members: Map<String, Any?>): XcloudVideoStats? {
++        if (type != "inbound-rtp") return null
++        val kind = (members["kind"] ?: members["mediaType"])?.toString()
++        if (kind != "video") return null
++        val bytes = number(members["bytesReceived"]) ?: return null
++        return XcloudVideoStats(
++            frameWidth = (number(members["frameWidth"]) ?: 0L).toInt(),
++            frameHeight = (number(members["frameHeight"]) ?: 0L).toInt(),
++            bytesReceived = bytes,
++        )
++    }
++
++    private fun number(value: Any?): Long? = when (value) {
++        is Number -> value.toLong()
++        is String -> value.toLongOrNull()
++        else -> null
++    }
++}
++
++internal object XcloudDiagnostics {
++    /** Laju terima dalam Mbps dari selisih byte; null bila selang waktu atau selisihnya tidak masuk akal. */
++    fun mbps(bytesDelta: Long, elapsedMs: Long): Float? {
++        if (bytesDelta < 0L || elapsedMs <= 0L) return null
++        return (bytesDelta * 8.0 / (elapsedMs * 1000.0)).toFloat()
++    }
++
++    /** Teks pill pojok kiri atas, mis. `47 FPS · 720p · 6.2 Mbps · FSR`. Bagian yang belum diketahui dilewati. */
++    fun pillText(fps: Int, frameHeight: Int, mbps: Float?, fsrActive: Boolean): String {
++        val parts = ArrayList<String>()
++        parts += "$fps FPS"
++        if (frameHeight > 0) parts += "${frameHeight}p"
++        if (mbps != null && mbps >= 0f) parts += String.format(Locale.US, "%.1f Mbps", mbps)
++        if (fsrActive) parts += "FSR"
++        return parts.joinToString(" · ")
++    }
++}
++
++/** Offset sebuah elemen kontrol sentuh dari posisi bawaannya, sebagai pecahan ukuran kontainer. */
++internal data class XcloudOffsetFraction(val x: Float, val y: Float) {
++    companion object {
++        val ZERO = XcloudOffsetFraction(0f, 0f)
++    }
++}
++
++/** Id kelompok kontrol sentuh yang bisa digeser; dipakai sebagai bagian kunci `touch_<id>_x` dan `touch_<id>_y`. */
++internal object XcloudTouchGroups {
++    val ALL: List<String> = listOf("lt", "lb", "rb", "rt", "view", "xbox", "menu", "lstick", "dpad", "rstick", "abxy")
++}
++
++internal object XcloudTouchLayoutMath {
++    /** Nilai dari prefs yang rusak (NaN, tak hingga) jadi 0; selain itu dijepit ke -1..1. */
++    fun sanitize(value: Float): Float = if (value.isNaN() || value.isInfinite()) 0f else value.coerceIn(-1f, 1f)
++
++    /** Geseran jari [dragX] [dragY] (piksel) ditambahkan ke offset sekarang, dalam pecahan kontainer. */
++    fun dragged(
++        x: Float, y: Float, dragX: Float, dragY: Float, containerWidth: Float, containerHeight: Float,
++    ): XcloudOffsetFraction {
++        if (containerWidth <= 0f || containerHeight <= 0f) return XcloudOffsetFraction(sanitize(x), sanitize(y))
++        return XcloudOffsetFraction(sanitize(x + dragX / containerWidth), sanitize(y + dragY / containerHeight))
++    }
++
++    /**
++     * Menjepit offset [x] [y] supaya kotak elemen tetap di dalam kontainer. [baseLeft] dan [baseTop] adalah posisi kotak
++     * (tanpa offset) terhadap sudut kiri atas kontainer, [width] dan [height] ukuran kotaknya, semuanya dalam piksel.
++     * Elemen yang lebih besar dari kontainer tidak digeser. Hasilnya lagi-lagi pecahan ukuran kontainer.
++     */
++    fun clamp(
++        x: Float, y: Float,
++        baseLeft: Float, baseTop: Float, width: Float, height: Float,
++        containerWidth: Float, containerHeight: Float,
++    ): XcloudOffsetFraction {
++        if (containerWidth <= 0f || containerHeight <= 0f) return XcloudOffsetFraction(sanitize(x), sanitize(y))
++        val dx = clampAxis(sanitize(x) * containerWidth, -baseLeft, containerWidth - (baseLeft + width))
++        val dy = clampAxis(sanitize(y) * containerHeight, -baseTop, containerHeight - (baseTop + height))
++        return XcloudOffsetFraction(dx / containerWidth, dy / containerHeight)
++    }
++
++    private fun clampAxis(value: Float, min: Float, max: Float): Float = if (max < min) 0f else value.coerceIn(min, max)
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+new file mode 100644
+index 0000000..be1427b
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+@@ -0,0 +1,341 @@
++package com.opencloudgaming.opennow
++
++import androidx.compose.foundation.BorderStroke
++import androidx.compose.foundation.Canvas
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.gestures.detectTapGestures
++import androidx.compose.foundation.horizontalScroll
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.BoxScope
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.heightIn
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.widthIn
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.outlined.Settings
++import androidx.compose.material3.Button
++import androidx.compose.material3.ButtonDefaults
++import androidx.compose.material3.Icon
++import androidx.compose.material3.Slider
++import androidx.compose.material3.SliderDefaults
++import androidx.compose.material3.Switch
++import androidx.compose.material3.SwitchDefaults
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.focus.onFocusChanged
++import androidx.compose.ui.geometry.CornerRadius
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.geometry.Size
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.PathEffect
++import androidx.compose.ui.graphics.drawscope.Stroke
++import androidx.compose.ui.input.key.onPreviewKeyEvent
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.LocalFocusManager
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.semantics.selected
++import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import androidx.compose.ui.window.Dialog
++import androidx.compose.ui.window.DialogProperties
++import com.opencloudgaming.opennow.ui.controls.ControlSliderRow
++import com.opencloudgaming.opennow.ui.controls.ControlSwitchRow
++import kotlin.math.roundToInt
++
++/*
++ * UI pengaturan stream xCloud. Dua tempat, sengaja dipisah:
++ *  - layar katalog xCloud: tombol "Pengaturan Stream xCloud" yang membuka dialog lengkap (resolusi, bitrate, rasio, FSR);
++ *  - di dalam game: panel kecil di bawah ikon gerigi, hanya FSR + ketajaman dan tombol ubah/reset posisi kontrol.
++ * Resolusi dan bitrate tidak muncul di dalam game karena baru berlaku saat sesi baru dimulai.
++ */
++
++/** Tombol di header katalog (tab xCloud dan Owned) yang membuka [XcloudStreamSettingsDialog]. */
++@Composable
++internal fun XcloudStreamSettingsEntry(modifier: Modifier = Modifier) {
++    var open by remember { mutableStateOf(false) }
++    var focused by remember { mutableStateOf(false) }
++    val focusManager = LocalFocusManager.current
++    val shape = RoundedCornerShape(50)
++    Row(
++        modifier
++            .onFocusChanged { focused = it.isFocused }
++            .clip(shape)
++            .background(Color(0x66080C18))
++            .border(BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Color.White else Color.White.copy(alpha = 0.16f)), shape)
++            .onPreviewKeyEvent { handleDpadFocusMove(it, focusManager) }
++            .clickable { open = true }
++            .testTag("space-xcloud-stream-settings")
++            .padding(horizontal = 14.dp, vertical = 8.dp),
++        horizontalArrangement = Arrangement.spacedBy(6.dp),
++        verticalAlignment = Alignment.CenterVertically,
++    ) {
++        Icon(Icons.Outlined.Settings, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
++        Text("Pengaturan Stream xCloud", color = if (focused) Color.White else SpaceMuted, fontSize = 13.sp)
++    }
++    if (open) XcloudStreamSettingsDialog(onDismiss = { open = false })
++}
++
++/** Semua pengaturan stream xCloud. Perubahan langsung disimpan; resolusi dan bitrate berlaku di sesi berikutnya. */
++@Composable
++internal fun XcloudStreamSettingsDialog(onDismiss: () -> Unit) {
++    val context = LocalContext.current
++    val prefs = remember { XcloudStreamPrefs.prefs(context) }
++    var settings by remember { mutableStateOf(XcloudStreamPrefs.load(prefs)) }
++    val shape = RoundedCornerShape(16.dp)
++    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
++        Column(
++            Modifier
++                .fillMaxWidth(0.92f)
++                .widthIn(max = 460.dp)
++                .heightIn(max = 340.dp)
++                .clip(shape)
++                .background(Color(0xF2101420))
++                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)), shape)
++                .testTag("space-xcloud-stream-settings-dialog")
++                .verticalScroll(rememberScrollState())
++                .padding(16.dp),
++            verticalArrangement = Arrangement.spacedBy(12.dp),
++        ) {
++            Text("Pengaturan Stream xCloud", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
++
++            SettingBlock("Resolusi", "Target permintaan ke server; berlaku saat mulai sesi baru.") {
++                StreamChoices(XcloudResolution.values().toList(), settings.resolution, { it.label }) { choice ->
++                    settings = settings.copy(resolution = choice)
++                    XcloudStreamPrefs.saveResolution(prefs, choice)
++                }
++            }
++            SettingBlock("Bitrate", "Batas atas hint WebRTC; berlaku saat mulai sesi baru.") {
++                StreamChoices(
++                    XcloudStreamSettings.BITRATE_PRESETS,
++                    settings.bitrateMbps,
++                    { if (it == XcloudStreamSettings.BITRATE_AUTO) "Auto" else "$it Mbps" },
++                ) { choice ->
++                    settings = settings.copy(bitrateMbps = choice)
++                    XcloudStreamPrefs.saveBitrate(prefs, choice)
++                }
++            }
++            SettingBlock("Rasio Layar", "Output konsol xCloud dikunci 16:9 oleh server agar tidak terpotong.") {
++                StreamChoices(listOf("16:9 (Fit - Tetap)"), "16:9 (Fit - Tetap)", { it }) { }
++            }
++            SettingBlock("FSR (OpenNOW)", "Berlaku saat mulai sesi baru; di dalam game bisa diubah langsung lewat ikon gerigi.") {
++                ControlSwitchRow(
++                    label = "FSR",
++                    checked = settings.fsrEnabled,
++                    onCheckedChange = { enabled ->
++                        settings = settings.copy(fsrEnabled = enabled)
++                        XcloudStreamPrefs.saveFsrEnabled(prefs, enabled)
++                    },
++                    value = if (settings.fsrEnabled) "Aktif" else "Nonaktif",
++                )
++                ControlSliderRow(
++                    label = "Ketajaman (Sharpness)",
++                    value = settings.fsrSharpness * 100f,
++                    min = 0f,
++                    max = 100f,
++                    step = 5f,
++                    onChange = { percent ->
++                        val sharpness = XcloudStreamSettings.normalizeSharpness(percent / 100f)
++                        settings = settings.copy(fsrSharpness = sharpness)
++                        XcloudStreamPrefs.saveFsrSharpness(prefs, sharpness)
++                    },
++                    valueFormatter = { "${it.roundToInt()}%" },
++                    enabled = settings.fsrEnabled,
++                )
++            }
++            Button(
++                onClick = onDismiss,
++                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = SpaceInk),
++                modifier = Modifier.height(40.dp),
++            ) { Text("Selesai") }
++        }
++    }
++}
++
++@Composable
++private fun SettingBlock(title: String, caption: String, content: @Composable () -> Unit) {
++    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
++        Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
++        content()
++        Text(caption, color = SpaceMuted, fontSize = 12.sp)
++    }
++}
++
++@Composable
++private fun <T> StreamChoices(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
++    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++        options.forEach { option -> StreamChoicePill(label(option), option == selected) { onSelect(option) } }
++    }
++}
++
++@Composable
++private fun StreamChoicePill(label: String, active: Boolean, onClick: () -> Unit) {
++    var focused by remember { mutableStateOf(false) }
++    val focusManager = LocalFocusManager.current
++    val shape = RoundedCornerShape(50)
++    Box(
++        Modifier
++            .onFocusChanged { focused = it.isFocused }
++            .clip(shape)
++            .background(if (active) Color.White.copy(alpha = 0.18f) else Color.Transparent)
++            .border(
++                BorderStroke(
++                    if (focused) 2.dp else 1.dp,
++                    when {
++                        focused -> Color.White
++                        active -> Color.White.copy(alpha = 0.7f)
++                        else -> Color.White.copy(alpha = 0.16f)
++                    },
++                ),
++                shape,
++            )
++            .onPreviewKeyEvent { handleDpadFocusMove(it, focusManager) }
++            .semantics { selected = active }
++            .clickable(onClick = onClick)
++            .padding(horizontal = 14.dp, vertical = 7.dp),
++        contentAlignment = Alignment.Center,
++    ) {
++        Text(
++            label,
++            color = if (active || focused) Color.White else SpaceMuted,
++            fontSize = 13.sp,
++            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
++        )
++    }
++}
++
++/**
++ * Panel pengaturan di dalam game (di bawah ikon gerigi). Hanya FSR, ketajaman, dan posisi kontrol: resolusi dan bitrate
++ * sengaja tidak ada di sini. [onSharpnessPreview] terpanggil di setiap frame geser (live, tanpa restart sesi);
++ * [onSharpnessCommit] saat jari diangkat.
++ */
++@Composable
++internal fun XcloudInGameSettingsPanel(
++    fsrEnabled: Boolean,
++    sharpness: Float,
++    onFsrChange: (Boolean) -> Unit,
++    onSharpnessPreview: (Float) -> Unit,
++    onSharpnessCommit: () -> Unit,
++    onEditLayout: () -> Unit,
++    onResetLayout: () -> Unit,
++    onClose: () -> Unit,
++    modifier: Modifier = Modifier,
++) {
++    val shape = RoundedCornerShape(16.dp)
++    Column(
++        modifier
++            .widthIn(max = 320.dp)
++            .clip(shape)
++            .background(PadGlass.copy(alpha = 0.9f))
++            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)), shape)
++            // Penutup sentuhan: tombol virtual di bawah panel tidak ikut tertekan.
++            .pointerInput(Unit) { detectTapGestures { } }
++            .verticalScroll(rememberScrollState())
++            .padding(14.dp),
++        verticalArrangement = Arrangement.spacedBy(8.dp),
++    ) {
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text("Pengaturan stream", color = PadGlyph, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
++            Text(
++                "Tutup",
++                color = PadAccent,
++                fontSize = 13.sp,
++                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClose).padding(horizontal = 8.dp, vertical = 4.dp),
++            )
++        }
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text("FSR", color = PadGlyph, fontSize = 14.sp, modifier = Modifier.weight(1f))
++            Switch(
++                checked = fsrEnabled,
++                onCheckedChange = onFsrChange,
++                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = PadAccent),
++            )
++        }
++        Text(
++            "Ketajaman ${(sharpness * 100f).roundToInt()}%",
++            color = if (fsrEnabled) PadGlyph else PadGlyph.copy(alpha = 0.45f),
++            fontSize = 13.sp,
++        )
++        Slider(
++            value = sharpness,
++            onValueChange = onSharpnessPreview,
++            onValueChangeFinished = onSharpnessCommit,
++            enabled = fsrEnabled,
++            valueRange = 0f..1f,
++            colors = SliderDefaults.colors(thumbColor = PadAccent, activeTrackColor = PadAccent),
++        )
++        Button(
++            onClick = onEditLayout,
++            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
++            modifier = Modifier.fillMaxWidth().height(40.dp),
++        ) { Text("Ubah posisi kontrol") }
++        Button(
++            onClick = onResetLayout,
++            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.16f), contentColor = Color.White),
++            modifier = Modifier.fillMaxWidth().height(40.dp),
++        ) { Text("Reset posisi kontrol") }
++    }
++}
++
++/**
++ * Penanda mode ubah posisi kontrol: bingkai putus-putus di tepi layar dan bilah kecil Reset / Selesai. Bingkainya tidak
++ * menangkap sentuhan; yang bisa digeser adalah kelompok kontrol (lihat PadGroup di XcloudActivity).
++ */
++@Composable
++internal fun BoxScope.XcloudLayoutEditOverlay(onDone: () -> Unit, onReset: () -> Unit) {
++    val dash = remember { PathEffect.dashPathEffect(floatArrayOf(18f, 12f)) }
++    Canvas(Modifier.fillMaxSize()) {
++        val inset = 6.dp.toPx()
++        drawRoundRect(
++            color = PadAccent.copy(alpha = 0.85f),
++            topLeft = Offset(inset, inset),
++            size = Size(size.width - 2 * inset, size.height - 2 * inset),
++            cornerRadius = CornerRadius(14.dp.toPx()),
++            style = Stroke(width = 2.dp.toPx(), pathEffect = dash),
++        )
++    }
++    Row(
++        Modifier
++            .align(Alignment.TopCenter)
++            .padding(top = 52.dp)
++            .clip(RoundedCornerShape(50))
++            .background(PadGlass.copy(alpha = 0.8f))
++            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
++        horizontalArrangement = Arrangement.spacedBy(8.dp),
++        verticalAlignment = Alignment.CenterVertically,
++    ) {
++        Text("Mode ubah posisi: geser tombol", color = PadGlyph, fontSize = 12.sp)
++        Button(
++            onClick = onReset,
++            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.16f), contentColor = Color.White),
++            modifier = Modifier.height(32.dp),
++            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
++        ) { Text("Reset", fontSize = 12.sp) }
++        Button(
++            onClick = onDone,
++            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
++            modifier = Modifier.height(32.dp),
++            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
++        ) { Text("Selesai", fontSize = 12.sp) }
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudTouchLayout.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudTouchLayout.kt
+new file mode 100644
+index 0000000..4b332ec
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudTouchLayout.kt
+@@ -0,0 +1,49 @@
++package com.opencloudgaming.opennow
++
++import android.content.SharedPreferences
++import androidx.compose.runtime.mutableStateMapOf
++
++/**
++ * Posisi kustom kontrol sentuh xCloud. Tiap kelompok ([XcloudTouchGroups.ALL]) menyimpan offset dari posisi bawaannya
++ * sebagai pecahan ukuran layar, di prefs `opennow_xcloud` dengan kunci `touch_<id>_x` dan `touch_<id>_y`. Bentuk ini
++ * tetap masuk akal di layar berukuran lain, dan posisinya dijepit lagi saat digambar (lihat [XcloudTouchLayoutMath.clamp]).
++ *
++ * Perubahan selama menggeser hanya mengubah state; prefs ditulis sekali per kelompok lewat [commit] saat jari diangkat.
++ */
++internal class XcloudTouchLayoutState(private val prefs: SharedPreferences) {
++    private val offsets = mutableStateMapOf<String, XcloudOffsetFraction>()
++
++    init {
++        for (id in XcloudTouchGroups.ALL) {
++            offsets[id] = XcloudOffsetFraction(
++                XcloudTouchLayoutMath.sanitize(prefs.getFloat(XcloudStreamKeys.touchKey(id, 'x'), 0f)),
++                XcloudTouchLayoutMath.sanitize(prefs.getFloat(XcloudStreamKeys.touchKey(id, 'y'), 0f)),
++            )
++        }
++    }
++
++    fun offsetOf(id: String): XcloudOffsetFraction = offsets[id] ?: XcloudOffsetFraction.ZERO
++
++    fun set(id: String, x: Float, y: Float) {
++        offsets[id] = XcloudOffsetFraction(XcloudTouchLayoutMath.sanitize(x), XcloudTouchLayoutMath.sanitize(y))
++    }
++
++    /** Menulis posisi [id] yang sekarang ke prefs. */
++    fun commit(id: String) {
++        val current = offsetOf(id)
++        prefs.edit()
++            .putFloat(XcloudStreamKeys.touchKey(id, 'x'), current.x)
++            .putFloat(XcloudStreamKeys.touchKey(id, 'y'), current.y)
++            .apply()
++    }
++
++    /** Mengembalikan semua kontrol ke posisi bawaan dan menghapus kunci `touch_` dari prefs. */
++    fun reset() {
++        val editor = prefs.edit()
++        for (id in XcloudTouchGroups.ALL) {
++            offsets[id] = XcloudOffsetFraction.ZERO
++            editor.remove(XcloudStreamKeys.touchKey(id, 'x')).remove(XcloudStreamKeys.touchKey(id, 'y'))
++        }
++        editor.apply()
++    }
++}
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudStreamSettingsTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudStreamSettingsTest.kt
+new file mode 100644
+index 0000000..5b74bbb
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudStreamSettingsTest.kt
+@@ -0,0 +1,283 @@
++package com.opencloudgaming.opennow
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertSame
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/** Hanya logika murni (tanpa Android stub): SDP bitrate/codec, settings, resolusi, statistik, dan posisi kontrol. */
++class XcloudStreamSettingsTest {
++    private val offer = listOf(
++        "v=0",
++        "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
++        "s=-",
++        "t=0 0",
++        "a=group:BUNDLE 0 1",
++        "m=audio 9 UDP/TLS/RTP/SAVPF 111",
++        "c=IN IP4 0.0.0.0",
++        "a=mid:0",
++        "a=rtpmap:111 opus/48000/2",
++        "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99 100",
++        "c=IN IP4 0.0.0.0",
++        "a=mid:1",
++        "a=recvonly",
++        "a=rtpmap:96 VP8/90000",
++        "a=rtpmap:97 rtx/90000",
++        "a=fmtp:97 apt=96",
++        "a=rtpmap:98 H264/90000",
++        "a=fmtp:98 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
++        "a=rtpmap:99 H264/90000",
++        "a=fmtp:99 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f",
++        "a=rtpmap:100 AV1/90000",
++    ).joinToString("\r\n") + "\r\n"
++
++    private fun lines(sdp: String) = sdp.trimEnd().split("\r\n")
++
++    private fun videoLines(sdp: String): List<String> {
++        val all = lines(sdp)
++        val start = all.indexOfFirst { it.startsWith("m=video") }
++        return all.drop(start)
++    }
++
++    // ---------------------------------------------------------------- bitrate
++
++    @Test
++    fun autoBitrateAddsNoCapAtAll() {
++        val result = XcloudSdp.applyStreamSettings(offer, XcloudStreamSettings(bitrateMbps = XcloudStreamSettings.BITRATE_AUTO))
++        assertFalse(result.contains("b=AS"))
++        assertFalse(result.contains("x-google"))
++    }
++
++    @Test
++    fun manualBitrateAddsBandwidthLineAndGoogleParameters() {
++        val result = XcloudSdp.limitVideoBitrate(offer, 8000)
++        val video = videoLines(result)
++        assertEquals(1, video.count { it == "b=AS:8000" })
++        // Setelah baris c=, sebelum atribut a= (urutan RFC 4566).
++        assertTrue(video.indexOf("b=AS:8000") == video.indexOf("c=IN IP4 0.0.0.0") + 1)
++        assertTrue(video.contains("a=fmtp:98 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f;x-google-max-bitrate=8000;x-google-start-bitrate=8000"))
++        assertTrue(video.contains("a=fmtp:99 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f;x-google-max-bitrate=8000;x-google-start-bitrate=8000"))
++        // Codec tanpa fmtp mendapat baris baru tepat setelah rtpmap-nya.
++        assertEquals("a=fmtp:96 x-google-max-bitrate=8000;x-google-start-bitrate=8000", video[video.indexOf("a=rtpmap:96 VP8/90000") + 1])
++    }
++
++    @Test
++    fun bitrateLeavesRtxAudioAndOtherLinesAlone() {
++        val result = XcloudSdp.limitVideoBitrate(offer, 5000)
++        val all = lines(result)
++        assertTrue(all.contains("a=fmtp:97 apt=96"))
++        assertFalse(all.any { it.startsWith("a=fmtp:97") && it.contains("x-google") })
++        // Bagian audio tidak tersentuh.
++        val audio = all.takeWhile { !it.startsWith("m=video") }
++        assertEquals(lines(offer).takeWhile { !it.startsWith("m=video") }, audio)
++        // Semua baris asli masih ada.
++        assertTrue(all.containsAll(lines(offer).filter { !it.startsWith("a=fmtp:") }))
++    }
++
++    @Test
++    fun applyingTwiceDoesNotDuplicateLimits() {
++        val once = XcloudSdp.limitVideoBitrate(offer, 5000)
++        val twice = XcloudSdp.limitVideoBitrate(once, 5000)
++        assertEquals(once, twice)
++        val changed = XcloudSdp.limitVideoBitrate(once, 12000)
++        assertEquals(1, lines(changed).count { it.startsWith("b=AS:") })
++        assertFalse(changed.contains("x-google-max-bitrate=5000"))
++        // Payload 96, 98, dan 99 (rtx 97 tidak disentuh; AV1 100 diperiksa terpisah).
++        assertEquals(3, lines(changed).count { it.contains("x-google-max-bitrate=12000") && it.startsWith("a=fmtp:9") })
++        assertEquals(1, lines(changed).count { it.contains("x-google-max-bitrate=12000") && it.startsWith("a=fmtp:100 ") })
++    }
++
++    @Test
++    fun sdpWithoutVideoIsReturnedUntouched() {
++        val audioOnly = "v=0\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n"
++        assertSame(audioOnly, XcloudSdp.limitVideoBitrate(audioOnly, 5000))
++        assertSame(audioOnly, XcloudSdp.preferH264(audioOnly))
++    }
++
++    @Test
++    fun resultKeepsCrlfLineEndings() {
++        val result = XcloudSdp.limitVideoBitrate(offer, 5000)
++        assertTrue(result.endsWith("\r\n"))
++        assertFalse(result.replace("\r\n", "").contains('\n'))
++    }
++
++    // ---------------------------------------------------------------- codec
++
++    @Test
++    fun h264IsMovedFirstHighProfileBeforeBaseline() {
++        val result = XcloudSdp.preferH264(offer)
++        val mLine = lines(result).first { it.startsWith("m=video") }
++        assertEquals("m=video 9 UDP/TLS/RTP/SAVPF 99 98 96 97 100", mLine)
++    }
++
++    @Test
++    fun noH264MeansNoChange() {
++        val noH264 = offer.replace("H264", "VP9")
++        assertSame(noH264, XcloudSdp.preferH264(noH264))
++    }
++
++    @Test
++    fun p720KeepsCodecOrderButStillAppliesManualBitrate() {
++        val result = XcloudSdp.applyStreamSettings(
++            offer, XcloudStreamSettings(resolution = XcloudResolution.P720, bitrateMbps = 5),
++        )
++        assertTrue(lines(result).contains("m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99 100"))
++        assertTrue(lines(result).contains("b=AS:5000"))
++    }
++
++    @Test
++    fun autoAndP1080PreferH264() {
++        for (resolution in listOf(XcloudResolution.AUTO, XcloudResolution.P1080)) {
++            val result = XcloudSdp.applyStreamSettings(offer, XcloudStreamSettings(resolution = resolution))
++            assertTrue(lines(result).first { it.startsWith("m=video") }.startsWith("m=video 9 UDP/TLS/RTP/SAVPF 99 98"))
++            assertFalse(result.contains("b=AS"))
++        }
++    }
++
++    // ---------------------------------------------------------------- settings
++
++    @Test
++    fun bitrateIsClampedToTwoThroughThirtyMbps() {
++        assertEquals(XcloudStreamSettings.BITRATE_AUTO, XcloudStreamSettings.normalizeBitrate(0))
++        assertEquals(XcloudStreamSettings.BITRATE_AUTO, XcloudStreamSettings.normalizeBitrate(-5))
++        assertEquals(2, XcloudStreamSettings.normalizeBitrate(1))
++        assertEquals(2, XcloudStreamSettings.normalizeBitrate(2))
++        assertEquals(17, XcloudStreamSettings.normalizeBitrate(17))
++        assertEquals(30, XcloudStreamSettings.normalizeBitrate(30))
++        assertEquals(30, XcloudStreamSettings.normalizeBitrate(999))
++        assertTrue(XcloudStreamSettings.BITRATE_PRESETS.all { it == 0 || it in 2..30 })
++        assertNull(XcloudStreamSettings(bitrateMbps = 0).bitrateKbps)
++        assertEquals(30_000, XcloudStreamSettings(bitrateMbps = 30).bitrateKbps)
++    }
++
++    @Test
++    fun sharpnessIsClampedAndMappedToRcasStops() {
++        assertEquals(0f, XcloudStreamSettings.normalizeSharpness(-3f), 0f)
++        assertEquals(1f, XcloudStreamSettings.normalizeSharpness(7f), 0f)
++        assertEquals(XcloudStreamSettings.DEFAULT_FSR_SHARPNESS, XcloudStreamSettings.normalizeSharpness(Float.NaN), 0f)
++        assertEquals(0f, XcloudStreamSettings.rcasStops(1f), 0.0001f)
++        assertEquals(2f, XcloudStreamSettings.rcasStops(0f), 0.0001f)
++        assertEquals(0.2f, XcloudStreamSettings.rcasStops(XcloudStreamSettings.DEFAULT_FSR_SHARPNESS), 0.0001f)
++        val cleaned = XcloudStreamSettings(bitrateMbps = 99, fsrSharpness = 5f).normalized()
++        assertEquals(30, cleaned.bitrateMbps)
++        assertEquals(1f, cleaned.fsrSharpness, 0f)
++    }
++
++    @Test
++    fun resolutionMapsToDimensionsAndUnknownFallsBackToAuto() {
++        assertEquals(1280 to 720, XcloudResolution.P720.width to XcloudResolution.P720.height)
++        assertEquals(1920 to 1080, XcloudResolution.P1080.width to XcloudResolution.P1080.height)
++        // Auto sama dengan nilai bawaan lama (1920x1080), jadi tidak mengubah request yang sudah lolos.
++        assertEquals(1920 to 1080, XcloudResolution.AUTO.width to XcloudResolution.AUTO.height)
++        assertEquals(XcloudResolution.P720, XcloudResolution.fromPref("720p"))
++        assertEquals(XcloudResolution.P1080, XcloudResolution.fromPref("1080p"))
++        assertEquals(XcloudResolution.AUTO, XcloudResolution.fromPref("auto"))
++        assertEquals(XcloudResolution.AUTO, XcloudResolution.fromPref("4k"))
++        assertEquals(XcloudResolution.AUTO, XcloudResolution.fromPref(null))
++    }
++
++    @Test
++    fun streamAndTouchKeysNeverUseTheAuthPrefix() {
++        val keys = listOf(
++            XcloudStreamKeys.RESOLUTION, XcloudStreamKeys.BITRATE_MBPS,
++            XcloudStreamKeys.FSR_ENABLED, XcloudStreamKeys.FSR_SHARPNESS,
++        ) + XcloudTouchGroups.ALL.flatMap { listOf(XcloudStreamKeys.touchKey(it, 'x'), XcloudStreamKeys.touchKey(it, 'y')) }
++        assertTrue(keys.none { it.startsWith("auth_") })
++        assertTrue(keys.take(4).all { it.startsWith("stream_") })
++        assertTrue(keys.drop(4).all { it.startsWith("touch_") })
++        assertEquals(keys.size, keys.toSet().size)
++        assertEquals("touch_dpad_x", XcloudStreamKeys.touchKey("dpad", 'x'))
++    }
++
++    // ---------------------------------------------------------------- diagnostik
++
++    @Test
++    fun pillTextShowsFpsResolutionBitrateAndFsr() {
++        assertEquals("47 FPS · 720p · 6.2 Mbps · FSR", XcloudDiagnostics.pillText(47, 720, 6.2f, true))
++        assertEquals("60 FPS · 1080p · 12.0 Mbps", XcloudDiagnostics.pillText(60, 1080, 12f, false))
++        assertEquals("30 FPS", XcloudDiagnostics.pillText(30, 0, null, false))
++    }
++
++    @Test
++    fun mbpsFromByteDelta() {
++        assertEquals(8f, XcloudDiagnostics.mbps(1_000_000L, 1000L)!!, 0.001f)
++        assertEquals(6.4f, XcloudDiagnostics.mbps(1_600_000L, 2000L)!!, 0.001f)
++        assertNull(XcloudDiagnostics.mbps(100L, 0L))
++        assertNull(XcloudDiagnostics.mbps(-1L, 1000L))
++    }
++
++    @Test
++    fun statsParserPicksOnlyInboundVideo() {
++        val video = mapOf<String, Any?>("kind" to "video", "frameWidth" to 1280L, "frameHeight" to 720L, "bytesReceived" to java.math.BigInteger("123456"))
++        val parsed = XcloudStatsParser.inboundVideo("inbound-rtp", video)!!
++        assertEquals(XcloudVideoStats(1280, 720, 123456L), parsed)
++        assertNull(XcloudStatsParser.inboundVideo("inbound-rtp", mapOf("kind" to "audio", "bytesReceived" to 5L)))
++        assertNull(XcloudStatsParser.inboundVideo("outbound-rtp", video))
++        assertNull(XcloudStatsParser.inboundVideo("inbound-rtp", mapOf("kind" to "video", "frameWidth" to 1280L)))
++        // Nama lama `mediaType`, dan ukuran frame yang belum ada dihitung 0.
++        assertEquals(
++            XcloudVideoStats(0, 0, 9L),
++            XcloudStatsParser.inboundVideo("inbound-rtp", mapOf("mediaType" to "video", "bytesReceived" to 9L)),
++        )
++    }
++
++    // ---------------------------------------------------------------- posisi kontrol
++
++    @Test
++    fun sanitizeDropsBrokenValuesAndClampsToUnitRange() {
++        assertEquals(0f, XcloudTouchLayoutMath.sanitize(Float.NaN), 0f)
++        assertEquals(0f, XcloudTouchLayoutMath.sanitize(Float.POSITIVE_INFINITY), 0f)
++        assertEquals(-1f, XcloudTouchLayoutMath.sanitize(-4f), 0f)
++        assertEquals(1f, XcloudTouchLayoutMath.sanitize(4f), 0f)
++        assertEquals(0.25f, XcloudTouchLayoutMath.sanitize(0.25f), 0f)
++    }
++
++    @Test
++    fun draggedConvertsPixelsToContainerFractions() {
++        val moved = XcloudTouchLayoutMath.dragged(0.1f, -0.1f, 100f, 50f, 1000f, 500f)
++        assertEquals(0.2f, moved.x, 0.0001f)
++        assertEquals(0f, moved.y, 0.0001f)
++        // Kontainer belum berukuran: nilai lama dipertahankan.
++        assertEquals(XcloudOffsetFraction(0.1f, -0.1f), XcloudTouchLayoutMath.dragged(0.1f, -0.1f, 100f, 50f, 0f, 0f))
++    }
++
++    @Test
++    fun clampKeepsTheBoxInsideTheContainer() {
++        // Kotak 100x100 di (800, 400) pada layar 1000x500: ruang ke kanan 100px, ke bawah 0px, ke kiri 800px, ke atas 400px.
++        val farRight = XcloudTouchLayoutMath.clamp(0.9f, 0f, 800f, 400f, 100f, 100f, 1000f, 500f)
++        assertEquals(0.1f, farRight.x, 0.0001f)
++        val farDown = XcloudTouchLayoutMath.clamp(0f, 0.9f, 800f, 400f, 100f, 100f, 1000f, 500f)
++        assertEquals(0f, farDown.y, 0.0001f)
++        val farLeft = XcloudTouchLayoutMath.clamp(-1f, 0f, 800f, 400f, 100f, 100f, 1000f, 500f)
++        assertEquals(-0.8f, farLeft.x, 0.0001f)
++        val farUp = XcloudTouchLayoutMath.clamp(0f, -1f, 800f, 400f, 100f, 100f, 1000f, 500f)
++        assertEquals(-0.8f, farUp.y, 0.0001f)
++        // Posisi yang sudah di dalam layar tidak berubah.
++        val inside = XcloudTouchLayoutMath.clamp(-0.2f, -0.2f, 800f, 400f, 100f, 100f, 1000f, 500f)
++        assertEquals(-0.2f, inside.x, 0.0001f)
++        assertEquals(-0.2f, inside.y, 0.0001f)
++    }
++
++    @Test
++    fun clampHandlesBrokenInputAndOversizedBoxes() {
++        // NaN dan tak hingga dianggap rusak dan jadi 0 (bukan dijepit ke tepi).
++        val broken = XcloudTouchLayoutMath.clamp(Float.NaN, Float.NEGATIVE_INFINITY, 10f, 10f, 50f, 50f, 1000f, 500f)
++        assertEquals(0f, broken.x, 0f)
++        assertEquals(0f, broken.y, 0f)
++        // Kotak lebih besar dari kontainer: tidak digeser sama sekali.
++        assertEquals(XcloudOffsetFraction(0f, 0f), XcloudTouchLayoutMath.clamp(0.5f, 0.5f, 0f, 0f, 1200f, 600f, 1000f, 500f))
++        // Kontainer belum berukuran: hanya dibersihkan, tidak dijepit.
++        assertEquals(XcloudOffsetFraction(0.5f, -0.5f), XcloudTouchLayoutMath.clamp(0.5f, -0.5f, 0f, 0f, 10f, 10f, 0f, 0f))
++    }
++
++    @Test
++    fun everyDraggableGroupHasAUniqueId() {
++        assertEquals(
++            setOf("lt", "lb", "rb", "rt", "view", "xbox", "menu", "lstick", "dpad", "rstick", "abxy"),
++            XcloudTouchGroups.ALL.toSet(),
++        )
++        assertEquals(XcloudTouchGroups.ALL.size, XcloudTouchGroups.ALL.toSet().size)
++    }
++}
