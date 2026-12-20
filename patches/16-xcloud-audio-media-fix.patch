@@ -1,0 +1,193 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index 74d2906..46d873b 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
+ import android.content.Context
+ import android.content.pm.ActivityInfo
+ import android.graphics.Bitmap
++import android.media.AudioManager
+ import android.os.Build
+ import android.os.Bundle
+ import android.os.Handler
+@@ -123,6 +124,8 @@ class XcloudActivity : ComponentActivity() {
+         super.onCreate(savedInstanceState)
+         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
++        // Tombol volume mengatur volume media, sama dengan jalur audio stream.
++        volumeControlStream = AudioManager.STREAM_MUSIC
+         WindowCompat.setDecorFitsSystemWindows(window, false)
+         if (Build.VERSION.SDK_INT >= 28) {
+             window.attributes = window.attributes.also {
+@@ -141,6 +144,11 @@ class XcloudActivity : ComponentActivity() {
+         }
+     }
+ 
++    override fun onDestroy() {
++        volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
++        super.onDestroy()
++    }
++
+     override fun onWindowFocusChanged(hasFocus: Boolean) {
+         super.onWindowFocusChanged(hasFocus)
+         if (hasFocus) hideSystemBars()
+@@ -589,6 +597,7 @@ private sealed interface XcloudNativeState {
+ private class XcloudNativeSession(private val context: Context) {
+     val peer = mutableStateOf<XcloudWebRtcPeer?>(null)
+     val frameCounter = XcloudFrameCounter()
++    private val audioGuard = XcloudAudioGuard(context)
+ 
+     private var client: XcloudSessionClient? = null
+     private var session: XcloudSession? = null
+@@ -633,9 +642,11 @@ private class XcloudNativeSession(private val context: Context) {
+         session = created
+         sessionClient.awaitReady(created) { state -> onStatus(statusText(state)) }
+         onStatus("Menyambung stream...")
++        audioGuard.begin()
+         val webRtc = withContext(Dispatchers.Default) { XcloudWebRtcPeer(context) }
+         peer.value = webRtc
+         sessionClient.negotiate(created, webRtc)
++        audioGuard.settleSoon()
+     }
+ 
+     /** Klien sesi dengan pemasok token /connect: token transfer akun Microsoft, nilainya tidak pernah dilog. */
+@@ -674,6 +685,7 @@ private class XcloudNativeSession(private val context: Context) {
+     }
+ 
+     fun release() {
++        audioGuard.restore()
+         val webRtc = peer.value
+         val renderer = renderer
+         val track = attachedTrack
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAudio.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAudio.kt
+new file mode 100644
+index 0000000..335ff40
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAudio.kt
+@@ -0,0 +1,81 @@
++package com.opencloudgaming.opennow
++
++import android.content.Context
++import android.media.AudioAttributes
++import android.media.AudioManager
++import android.os.Build
++import android.os.Handler
++import android.os.Looper
++import android.util.Log
++
++/**
++ * Audio xCloud dimainkan sebagai media (STREAM_MUSIC), bukan sebagai panggilan telepon. Peer WebRTC
++ * memakai [mediaAudioAttributes] untuk audio device module-nya; tanpa itu, WebRTC memilih usage
++ * VOICE_COMMUNICATION yang keluar lewat earpiece dan volume panggilan.
++ */
++internal object XcloudAudio {
++    const val TAG = "XcloudAudio"
++
++    fun mediaAudioAttributes(): AudioAttributes = AudioAttributes.Builder()
++        .setUsage(AudioAttributes.USAGE_MEDIA)
++        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
++        .build()
++
++    fun modeName(mode: Int): String = when (mode) {
++        AudioManager.MODE_NORMAL -> "NORMAL"
++        AudioManager.MODE_RINGTONE -> "RINGTONE"
++        AudioManager.MODE_IN_CALL -> "IN_CALL"
++        AudioManager.MODE_IN_COMMUNICATION -> "IN_COMMUNICATION"
++        else -> "OTHER($mode)"
++    }
++}
++
++/**
++ * Menjaga mode AudioManager tetap NORMAL selama stream xCloud. Kode xCloud tidak pernah memasang
++ * MODE_IN_COMMUNICATION dan tidak membuat track mikrofon (offer-nya terima-saja). Kelas ini hanya jaring
++ * pengaman bila ada library yang menggesernya: mode IN_COMMUNICATION yang muncul selama stream dikembalikan
++ * ke NORMAL, lalu keadaan awal dipulihkan saat sesi ditutup. Mode panggilan asli (IN_CALL, RINGTONE) tidak
++ * pernah disentuh, dan bila mode sudah IN_COMMUNICATION sebelum stream, itu milik aplikasi lain dan dibiarkan.
++ */
++internal class XcloudAudioGuard(context: Context) {
++    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
++    private val handler = Handler(Looper.getMainLooper())
++    private var modeBefore = AudioManager.MODE_NORMAL
++
++    /** Dipanggil sebelum WebRTC dibuat: ingat mode awal. */
++    fun begin() {
++        modeBefore = audioManager.mode
++        Log.i(XcloudAudio.TAG, "mode awal=${XcloudAudio.modeName(modeBefore)}")
++    }
++
++    /** Dipanggil saat stream tersambung. Diperiksa lagi setelah audio mulai mengalir. */
++    fun settleSoon() {
++        handler.removeCallbacksAndMessages(null)
++        for (delayMs in longArrayOf(0L, 1_500L, 5_000L)) handler.postDelayed({ settle() }, delayMs)
++    }
++
++    /** Dipanggil saat sesi atau Activity ditutup; aman dipanggil berulang kali. */
++    fun restore() {
++        handler.removeCallbacksAndMessages(null)
++        if (modeBefore == AudioManager.MODE_NORMAL && audioManager.mode == AudioManager.MODE_IN_COMMUNICATION) {
++            audioManager.mode = AudioManager.MODE_NORMAL
++        }
++    }
++
++    private fun settle() {
++        if (modeBefore == AudioManager.MODE_NORMAL && audioManager.mode == AudioManager.MODE_IN_COMMUNICATION) {
++            audioManager.mode = AudioManager.MODE_NORMAL
++            Log.i(XcloudAudio.TAG, "mode IN_COMMUNICATION direset ke NORMAL")
++        }
++        Log.i(XcloudAudio.TAG, "mode=${XcloudAudio.modeName(audioManager.mode)} ${routeSummary()}")
++    }
++
++    private fun routeSummary(): String {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            return "communicationDevice=${audioManager.communicationDevice?.type ?: "none"}"
++        }
++        @Suppress("DEPRECATION")
++        val speaker = audioManager.isSpeakerphoneOn
++        return "speakerphoneOn=$speaker"
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index 8004604..f82f38a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -35,6 +35,7 @@ import org.webrtc.RtpReceiver
+ import org.webrtc.RtpTransceiver
+ import org.webrtc.SessionDescription
+ import org.webrtc.VideoTrack
++import org.webrtc.audio.JavaAudioDeviceModule
+ 
+ /** Gagal bicara dengan server sesi xCloud. [httpCode] terisi bila server membalas dengan status error. */
+ internal class XcloudSessionException(
+@@ -925,6 +926,7 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+ 
+     val eglBase: EglBase = EglBase.create()
+ 
++    private val audioDeviceModule: JavaAudioDeviceModule
+     private val factory: PeerConnectionFactory
+     private val connection: PeerConnection
+     private val channels = HashMap<String, DataChannel>()
+@@ -953,7 +955,16 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+ 
+     init {
+         WebRtcRuntime.ensureInitialized(context)
++        // Audio sebagai media (STREAM_MUSIC). Tanpa ADM sendiri WebRTC memakai usage VOICE_COMMUNICATION: suara keluar
++        // lewat earpiece dan volume panggilan. Offer ini terima-saja, jadi tidak ada mikrofon dan AEC/NS tidak berguna.
++        audioDeviceModule = JavaAudioDeviceModule.builder(context.applicationContext)
++            .setAudioAttributes(XcloudAudio.mediaAudioAttributes())
++            .setUseStereoOutput(true)
++            .setUseHardwareAcousticEchoCanceler(false)
++            .setUseHardwareNoiseSuppressor(false)
++            .createAudioDeviceModule()
+         factory = PeerConnectionFactory.builder()
++            .setAudioDeviceModule(audioDeviceModule)
+             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
+             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
+             .createPeerConnectionFactory()
+@@ -1118,6 +1129,7 @@ internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
+         runCatching { connection.close() }
+         runCatching { connection.dispose() }
+         runCatching { factory.dispose() }
++        runCatching { audioDeviceModule.release() }
+         runCatching { eglBase.release() }
+     }
+ }
