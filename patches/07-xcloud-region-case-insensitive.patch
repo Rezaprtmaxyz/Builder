@@ -1,0 +1,13 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+index 43699598..8832f2c1 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+@@ -431,7 +431,7 @@ internal object XcloudAuth {
+                 val region = regions.optJSONObject(index) ?: continue
+                 val name = region.optString("name")
+                 names += name
+-                if (name == REGION && baseUri == null) {
++                if (name.equals(REGION, ignoreCase = true) && baseUri == null) {
+                     baseUri = region.stringOrNull("baseUri")?.trimEnd('/')?.takeIf { it.startsWith("https://") }
+                 }
+             }
