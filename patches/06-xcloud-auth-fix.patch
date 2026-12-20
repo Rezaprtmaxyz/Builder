@@ -1,0 +1,402 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
+index 7f2aa16..fd5cb47 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
+@@ -183,12 +183,12 @@ internal fun XcloudAccountSettings() {
+     val context = LocalContext.current
+     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+     var loggedIn by remember { mutableStateOf(Xcloud.isLoggedIn()) }
+-    var nativeSignedIn by remember { mutableStateOf(XcloudAuth.isSignedIn(context)) }
++    var nativeStatus by remember { mutableStateOf(XcloudAuth.status(context)) }
+     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                 loggedIn = Xcloud.isLoggedIn()
+-                nativeSignedIn = XcloudAuth.isSignedIn(context)
++                nativeStatus = XcloudAuth.status(context)
+             }
+         }
+         lifecycleOwner.lifecycle.addObserver(observer)
+@@ -203,11 +203,11 @@ internal fun XcloudAccountSettings() {
+         )
+         com.opencloudgaming.opennow.ui.controls.ControlActionRow(
+             label = "Akun xCloud (native)",
+-            actionLabel = if (nativeSignedIn) "Login ulang" else "Login native",
+-            value = if (nativeSignedIn) "Token tersimpan, region ${XcloudAuth.REGION}" else "Belum login",
++            actionLabel = if (nativeStatus == XcloudAuthStatus.SIGNED_OUT) "Login native" else "Login ulang",
++            value = XcloudAuth.statusText(context, nativeStatus),
+             onClick = { XcloudAuth.launchLogin(context) },
+         )
+-        if (loggedIn || nativeSignedIn) {
++        if (loggedIn || nativeStatus != XcloudAuthStatus.SIGNED_OUT) {
+             com.opencloudgaming.opennow.ui.controls.ControlActionRow(
+                 label = "Logout xCloud",
+                 actionLabel = "Logout",
+@@ -216,7 +216,7 @@ internal fun XcloudAccountSettings() {
+                     Xcloud.logout()
+                     XcloudAuth.signOut(context)
+                     loggedIn = Xcloud.isLoggedIn()
+-                    nativeSignedIn = XcloudAuth.isSignedIn(context)
++                    nativeStatus = XcloudAuth.status(context)
+                     Toast.makeText(context, "Sesi xCloud dihapus", Toast.LENGTH_SHORT).show()
+                 },
+             )
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+index fa7f988..4369959 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+@@ -53,6 +53,7 @@ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
++import okhttp3.FormBody
+ import okhttp3.MediaType.Companion.toMediaType
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+@@ -72,6 +73,11 @@ internal class XcloudAuthException(
+ /** Token OAuth2 dari login.live.com (implicit grant). */
+ internal data class XcloudLiveToken(val accessToken: String, val expiresAtMs: Long, val refreshToken: String?)
+ 
++/** Isi redirect desktop.srf: kode otorisasi yang masih harus ditukar, atau token langsung. Salah satunya terisi. */
++internal class XcloudRedirect(val token: XcloudLiveToken?, val code: String?)
++
++internal enum class XcloudAuthStatus { SIGNED_OUT, LIVE_ONLY, GS_EXPIRED, READY }
++
+ /** Hasil akhir login GSSV: token sesi streaming dan alamat region yang dipilih. */
+ internal data class XcloudGsSession(val gsToken: String, val baseUri: String, val region: String, val expiresAtMs: Long)
+ 
+@@ -88,15 +94,18 @@ internal data class XcloudGsSession(val gsToken: String, val baseUri: String, va
+  * token GFN dan dari cache katalog xCloud di file prefs yang sama. Kode GFN tidak disentuh.
+  */
+ internal object XcloudAuth {
+-    // Asumsi yang belum bisa dites ke server Microsoft dari sini: kalau login gagal di langkah "oauth" atau
+-    // "user-token", client id / scope / awalan ticket di bawah ini yang pertama dicurigai.
+-    const val CLIENT_ID = "0000000048093EE3"
++    // Client id launcher resmi Minecraft Java dengan scope MBI_SSL dan redirect desktop.srf: pasangan yang
++    // dipakai launcher open-source (prismarine-auth "MinecraftJava", scl-core, lyceris) dan diterima
++    // user.auth.xboxlive.com. Client id lama 0000000048093EE3 menghasilkan token yang ditolak (HTTP 403).
++    // Token live terikat ke client id, jadi mengganti konstanta ini mewajibkan login ulang.
++    const val CLIENT_ID = "00000000402b5328"
+     const val SCOPE = "service::user.auth.xboxlive.com::MBI_SSL"
+     const val REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf"
+     const val FORWARDED_FOR = "133.130.100.1"
+     const val REGION = "JapanEast"
+ 
+     private const val AUTHORIZE_URL = "https://login.live.com/oauth20_authorize.srf"
++    private const val TOKEN_URL = "https://login.live.com/oauth20_token.srf"
+     private const val USER_AUTH_URL = "https://user.auth.xboxlive.com/user/authenticate"
+     private const val XSTS_URL = "https://xsts.auth.xboxlive.com/xsts/authorize"
+     private const val GSSV_LOGIN_URL = "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user"
+@@ -126,6 +135,12 @@ internal object XcloudAuth {
+     /** Awalan RpsTicket yang dicoba berurutan; Microsoft beda-beda antar jenis token live. */
+     private val RPS_PREFIXES = listOf("t=", "d=", "")
+ 
++    /** Status HTTP yang berarti "bentuk ticket ini ditolak", jadi awalan berikutnya layak dicoba. */
++    private val RETRY_STATUS = setOf(400, 401, 403)
++
++    /** Header untuk user-token dan xsts. Dua langkah ini tidak butuh region, tetapi diminta ikut menyamarkan IP. */
++    private val AUTH_HEADERS = mapOf("x-xbl-contract-version" to "1", "X-Forwarded-For" to FORWARDED_FOR)
++
+     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+ 
+     val http: OkHttpClient by lazy {
+@@ -140,11 +155,9 @@ internal object XcloudAuth {
+ 
+     fun authorizeUrl(state: String): String = AUTHORIZE_URL + "?" + listOf(
+         "client_id" to CLIENT_ID,
+-        "response_type" to "token",
+-        "display" to "touch",
++        "response_type" to "code",
+         "scope" to SCOPE,
+         "redirect_uri" to REDIRECT_URI,
+-        "locale" to "en",
+         "state" to state,
+     ).joinToString("&") { (key, value) -> "$key=${URLEncoder.encode(value, "UTF-8")}" }
+ 
+@@ -155,8 +168,11 @@ internal object XcloudAuth {
+         return rest.isEmpty() || rest[0] == '#' || rest[0] == '?'
+     }
+ 
+-    /** Membaca token dari fragment (atau query) redirect. Melempar [XcloudAuthException] bila ditolak atau tidak valid. */
+-    fun parseLiveRedirect(url: String, expectedState: String?, nowMs: Long = System.currentTimeMillis()): XcloudLiveToken {
++    /**
++     * Membaca redirect desktop.srf: kode otorisasi (?code=, alur utama) atau token langsung (#access_token=).
++     * Melempar [XcloudAuthException] bila ditolak atau tidak valid.
++     */
++    fun parseLiveRedirect(url: String, expectedState: String?, nowMs: Long = System.currentTimeMillis()): XcloudRedirect {
+         val fragment = url.substringAfter('#', "")
+         val raw = if (fragment.isNotEmpty()) fragment else url.substringAfter('?', "").substringBefore('#')
+         val params = raw.split('&').filter { it.isNotEmpty() }.associate { part ->
+@@ -170,9 +186,56 @@ internal object XcloudAuth {
+             throw XcloudAuthException("Parameter state OAuth tidak cocok, login dibatalkan", "oauth")
+         }
+         val token = params["access_token"]?.takeIf { it.isNotBlank() }
+-            ?: throw XcloudAuthException("Redirect login tidak berisi access_token", "oauth")
+-        val ttlSeconds = params["expires_in"]?.toLongOrNull() ?: 3600L
+-        return XcloudLiveToken(token, nowMs + ttlSeconds * 1000L, params["refresh_token"]?.takeIf { it.isNotBlank() })
++        if (token != null) {
++            val ttlSeconds = params["expires_in"]?.toLongOrNull() ?: 3600L
++            val live = XcloudLiveToken(token, nowMs + ttlSeconds * 1000L, params["refresh_token"]?.takeIf { it.isNotBlank() })
++            return XcloudRedirect(live, null)
++        }
++        val code = params["code"]?.takeIf { it.isNotBlank() }
++            ?: throw XcloudAuthException("Redirect login tidak berisi code maupun access_token", "oauth")
++        return XcloudRedirect(null, code)
++    }
++
++    /** Tukar kode otorisasi dengan token live (dan refresh token) di oauth20_token.srf. */
++    private fun exchangeCode(code: String): XcloudLiveToken = requestLiveToken(
++        mapOf(
++            "client_id" to CLIENT_ID,
++            "code" to code,
++            "grant_type" to "authorization_code",
++            "redirect_uri" to REDIRECT_URI,
++            "scope" to SCOPE,
++        ),
++        "oauth-token",
++    )
++
++    private fun refreshLive(refreshToken: String): XcloudLiveToken = requestLiveToken(
++        mapOf(
++            "client_id" to CLIENT_ID,
++            "refresh_token" to refreshToken,
++            "grant_type" to "refresh_token",
++            "redirect_uri" to REDIRECT_URI,
++            "scope" to SCOPE,
++        ),
++        "oauth-refresh",
++    )
++
++    private fun requestLiveToken(form: Map<String, String>, step: String): XcloudLiveToken {
++        val body = FormBody.Builder().apply { form.forEach { (name, value) -> add(name, value) } }.build()
++        val request = Request.Builder().url(TOKEN_URL).header("Accept", "application/json").post(body).build()
++        val (code, text) = try {
++            http.newCall(request).execute().use { response -> response.code to response.body.string() }
++        } catch (error: IOException) {
++            throw XcloudAuthException("[$step] koneksi gagal: ${error.message}", step, null, error)
++        }
++        val json = runCatching { JSONObject(text) }.getOrNull()
++        if (code !in 200..299 || json == null) {
++            val reason = json?.stringOrNull("error_description") ?: json?.stringOrNull("error") ?: "respons tidak dikenal"
++            throw XcloudAuthException("[$step] $reason (HTTP $code)", step, code)
++        }
++        val access = json.stringOrNull("access_token")
++            ?: throw XcloudAuthException("[$step] respons tidak berisi access_token", step, code)
++        val ttlSeconds = json.optLong("expires_in", 3600L)
++        return XcloudLiveToken(access, System.currentTimeMillis() + ttlSeconds * 1000L, json.stringOrNull("refresh_token"))
+     }
+ 
+     // ---------------------------------------------------------------- status dan penyimpanan
+@@ -180,13 +243,33 @@ internal object XcloudAuth {
+     private fun prefs(context: Context): SharedPreferences =
+         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+ 
+-    /** Ada kredensial xCloud native yang belum habis (token live, user, XSTS, atau gsToken). */
+-    fun isSignedIn(context: Context): Boolean {
++    /**
++     * Keadaan login yang jujur: READY hanya bila gsToken dan baseUri benar-benar tersimpan dan belum habis.
++     * Token live saja belum cukup untuk streaming.
++     */
++    fun status(context: Context): XcloudAuthStatus {
+         val p = prefs(context)
+         val now = System.currentTimeMillis()
+-        return listOf(K_GS to K_GS_EXP, K_XSTS to K_XSTS_EXP, K_USER to K_USER_EXP, K_LIVE to K_LIVE_EXP).any { (token, exp) ->
++        fun fresh(token: String, exp: String): Boolean =
+             !p.getString(token, null).isNullOrEmpty() && p.getLong(exp, 0L) - now > SKEW_MS
+-        }
++        if (fresh(K_GS, K_GS_EXP) && !p.getString(K_GS_BASE, null).isNullOrEmpty()) return XcloudAuthStatus.READY
++        val renewable = fresh(K_XSTS, K_XSTS_EXP) || fresh(K_USER, K_USER_EXP) || fresh(K_LIVE, K_LIVE_EXP) ||
++            !p.getString(K_LIVE_REFRESH, null).isNullOrEmpty()
++        if (!renewable) return XcloudAuthStatus.SIGNED_OUT
++        return if (p.getString(K_GS, null).isNullOrEmpty()) XcloudAuthStatus.LIVE_ONLY else XcloudAuthStatus.GS_EXPIRED
++    }
++
++    /** Siap streaming: gsToken valid. */
++    fun isSignedIn(context: Context): Boolean = status(context) == XcloudAuthStatus.READY
++
++    /** Ada sisa login yang bisa dihapus, walau belum siap streaming. Dipakai untuk menampilkan tombol logout. */
++    fun hasStoredLogin(context: Context): Boolean = status(context) != XcloudAuthStatus.SIGNED_OUT
++
++    fun statusText(context: Context, current: XcloudAuthStatus = status(context)): String = when (current) {
++        XcloudAuthStatus.SIGNED_OUT -> "Belum login"
++        XcloudAuthStatus.LIVE_ONLY -> "Login Microsoft tersimpan (GSSV belum siap)"
++        XcloudAuthStatus.GS_EXPIRED -> "Token GSSV kedaluwarsa, diperbarui otomatis saat dipakai"
++        XcloudAuthStatus.READY -> "Token tersimpan, region ${storedGsSession(context)?.region ?: REGION}"
+     }
+ 
+     /** Region dan sisa umur gsToken untuk ditampilkan di Settings; null bila belum ada sesi GSSV. */
+@@ -224,21 +307,27 @@ internal object XcloudAuth {
+ 
+     // ---------------------------------------------------------------- rantai token
+ 
+-    /** Dipanggil setelah redirect OAuth ditangkap: simpan token live, lalu tukar sampai gsToken. */
+-    suspend fun completeSignIn(context: Context, live: XcloudLiveToken): XcloudGsSession = withContext(Dispatchers.IO) {
++    /** Dipanggil setelah redirect OAuth ditangkap: dapatkan token live, simpan, lalu tukar sampai gsToken. */
++    suspend fun completeSignIn(context: Context, redirect: XcloudRedirect): XcloudGsSession = withContext(Dispatchers.IO) {
+         val p = prefs(context)
++        val live = redirect.token
++            ?: exchangeCode(redirect.code ?: throw XcloudAuthException("Redirect login kosong", "oauth"))
++        saveLive(p, live, null)
++        fromLive(p, live.accessToken)
++    }
++
++    private fun saveLive(p: SharedPreferences, live: XcloudLiveToken, previousRefresh: String?) {
+         p.edit()
+             .putString(K_LIVE, live.accessToken)
+             .putLong(K_LIVE_EXP, live.expiresAtMs)
+-            .putString(K_LIVE_REFRESH, live.refreshToken)
++            .putString(K_LIVE_REFRESH, live.refreshToken ?: previousRefresh)
+             .apply()
+-        fromLive(p, live.accessToken)
+     }
+ 
+     /**
+      * gsToken yang masih berlaku, atau diperbarui dari token tersimpan yang paling dekat ke hasil
+-     * (XSTS, lalu user, lalu live). Bila semuanya habis: [XcloudAuthException] dengan step "session",
+-     * dan pemanggil perlu membuka [launchLogin] lagi.
++     * (XSTS, user, live, lalu refresh token). Bila semuanya habis: [XcloudAuthException] dengan step
++     * "session", dan pemanggil perlu membuka [launchLogin] lagi.
+      */
+     suspend fun ensureGsSession(context: Context): XcloudGsSession = withContext(Dispatchers.IO) {
+         val p = prefs(context)
+@@ -250,6 +339,11 @@ internal object XcloudAuth {
+         valid(K_XSTS, K_XSTS_EXP)?.let { return@withContext fromXsts(p, it) }
+         valid(K_USER, K_USER_EXP)?.let { return@withContext fromUser(p, it) }
+         valid(K_LIVE, K_LIVE_EXP)?.let { return@withContext fromLive(p, it) }
++        p.getString(K_LIVE_REFRESH, null)?.takeIf { it.isNotEmpty() }?.let { refresh ->
++            val live = refreshLive(refresh)
++            saveLive(p, live, refresh)
++            return@withContext fromLive(p, live.accessToken)
++        }
+         throw XcloudAuthException("Sesi xCloud sudah habis, login ulang dulu", "session")
+     }
+ 
+@@ -279,7 +373,8 @@ internal object XcloudAuth {
+     private class Stamped(val token: String, val userHash: String?, val expiresAtMs: Long)
+ 
+     private fun requestUserToken(liveToken: String): Stamped {
+-        var last: XcloudAuthException? = null
++        val failures = mutableListOf<String>()
++        var lastCode: Int? = null
+         for (prefix in RPS_PREFIXES) {
+             val properties = JSONObject()
+                 .put("AuthMethod", "RPS")
+@@ -290,15 +385,19 @@ internal object XcloudAuth {
+                 .put("TokenType", "JWT")
+                 .put("Properties", properties)
+             try {
+-                val json = postJson(USER_AUTH_URL, body, "user-token", mapOf("x-xbl-contract-version" to "1"))
+-                return parseStamped(json, "user-token", USER_TOKEN_FALLBACK_TTL_MS)
++                return parseStamped(postJson(USER_AUTH_URL, body, "user-token", AUTH_HEADERS, null), "user-token", USER_TOKEN_FALLBACK_TTL_MS)
+             } catch (error: XcloudAuthException) {
+-                // 400/401 berarti bentuk ticket ditolak; coba awalan berikutnya. Selain itu berhenti.
+-                if (error.httpCode != 400 && error.httpCode != 401) throw error
+-                last = error
++                // 400/401/403 berarti bentuk ticket ini ditolak; coba awalan berikutnya. Selain itu berhenti.
++                if (error.httpCode !in RETRY_STATUS) throw error
++                lastCode = error.httpCode
++                failures += "awalan '${prefix.ifEmpty { "(kosong)" }}': ${error.message}"
+             }
+         }
+-        throw last ?: XcloudAuthException("User token gagal", "user-token")
++        throw XcloudAuthException(
++            "[user-token] semua awalan RpsTicket ditolak:\n" + failures.joinToString("\n"),
++            "user-token",
++            lastCode,
++        )
+     }
+ 
+     private fun requestXsts(userToken: String): Stamped {
+@@ -309,7 +408,7 @@ internal object XcloudAuth {
+             .put("RelyingParty", GSSV_RELYING_PARTY)
+             .put("TokenType", "JWT")
+             .put("Properties", properties)
+-        val json = postJson(XSTS_URL, body, "xsts", mapOf("x-xbl-contract-version" to "1"))
++        val json = postJson(XSTS_URL, body, "xsts", AUTH_HEADERS, null)
+         return parseStamped(json, "xsts", XSTS_FALLBACK_TTL_MS)
+     }
+ 
+@@ -320,6 +419,7 @@ internal object XcloudAuth {
+             body,
+             "gssv-login",
+             mapOf("X-Forwarded-For" to FORWARDED_FOR, "x-gssv-client" to "XboxComBrowser"),
++            Xcloud.USER_AGENT,
+         )
+         val gsToken = json.stringOrNull("gsToken")
+             ?: throw XcloudAuthException("Respons login GSSV tidak berisi gsToken", "gssv-login")
+@@ -351,38 +451,51 @@ internal object XcloudAuth {
+         return Stamped(token, hash, expires)
+     }
+ 
+-    private fun postJson(url: String, body: JSONObject, step: String, headers: Map<String, String>): JSONObject {
+-        val builder = Request.Builder().url(url)
+-            .header("Accept", "application/json")
+-            .header("User-Agent", Xcloud.USER_AGENT)
++    private class Raw(val code: Int, val text: String, val xErrHeader: String?)
++
++    private fun postJson(url: String, body: JSONObject, step: String, headers: Map<String, String>, userAgent: String?): JSONObject {
++        val builder = Request.Builder().url(url).header("Accept", "application/json")
++        if (userAgent != null) builder.header("User-Agent", userAgent)
+         headers.forEach { (name, value) -> builder.header(name, value) }
+         builder.post(body.toString().toRequestBody(JSON_MEDIA))
+-        val (code, text) = try {
+-            http.newCall(builder.build()).execute().use { response -> response.code to response.body.string() }
++        val raw = try {
++            http.newCall(builder.build()).execute().use { response ->
++                Raw(response.code, response.body.string(), response.header("X-Err"))
++            }
+         } catch (error: IOException) {
+             throw XcloudAuthException("[$step] koneksi gagal: ${error.message}", step, null, error)
+         }
+-        if (code !in 200..299) throw httpError(step, code, text)
++        if (raw.code !in 200..299) throw httpError(step, raw)
+         return try {
+-            JSONObject(text)
++            JSONObject(raw.text)
+         } catch (error: JSONException) {
+-            throw XcloudAuthException("[$step] respons bukan JSON", step, code, error)
++            throw XcloudAuthException("[$step] respons bukan JSON", step, raw.code, error)
+         }
+     }
+ 
+-    private fun httpError(step: String, code: Int, text: String): XcloudAuthException {
+-        val xerr = runCatching { JSONObject(text).optLong("XErr", 0L) }.getOrDefault(0L)
++    /** Pesan error memuat alasan, kode HTTP, header X-Err, dan isi body asli (token di dalamnya disamarkan). */
++    private fun httpError(step: String, raw: Raw): XcloudAuthException {
++        val xerr = runCatching { JSONObject(raw.text).optLong("XErr", 0L) }.getOrDefault(0L)
++            .takeIf { it != 0L } ?: raw.xErrHeader?.trim()?.toLongOrNull() ?: 0L
+         val reason = when (xerr) {
+             2148916233L -> "akun Microsoft ini belum punya profil Xbox"
+             2148916235L -> "Xbox Live tidak tersedia di negara akun ini"
+             2148916236L, 2148916237L -> "akun butuh verifikasi dewasa"
+             2148916238L -> "akun anak harus masuk keluarga Microsoft dulu"
+-            0L -> if (code == 401 || code == 403) "token ditolak server" else "server menolak permintaan"
++            0L -> if (raw.code == 401 || raw.code == 403) "akses ditolak server" else "server menolak permintaan"
+             else -> "kode XErr $xerr"
+         }
+-        return XcloudAuthException("[$step] $reason (HTTP $code)", step, code)
++        val details = StringBuilder("[$step] $reason (HTTP ${raw.code})")
++        raw.xErrHeader?.takeIf { it.isNotBlank() }?.let { details.append(" X-Err: ").append(it.trim()) }
++        val body = redact(raw.text)
++        if (body.isNotEmpty()) details.append(" body: ").append(body)
++        return XcloudAuthException(details.toString(), step, raw.code)
+     }
+ 
++    /** Menyamarkan deretan karakter panjang yang mirip token, memadatkan spasi, dan membatasi panjang. */
++    private fun redact(text: String): String =
++        text.replace(Regex("[A-Za-z0-9+/=_.\\-]{40,}"), "<token>").replace(Regex("\\s+"), " ").trim().take(300)
++
+     private fun parseIsoMs(text: String?): Long? {
+         if (text.isNullOrBlank()) return null
+         val trimmed = text.trim().replace(Regex("\\.\\d+"), "").removeSuffix("Z")
+@@ -433,8 +546,8 @@ private fun XcloudLoginScreen(onDone: (Boolean) -> Unit) {
+             status = "Menukar token Xbox, tunggu sebentar"
+             scope.launch {
+                 try {
+-                    val live = XcloudAuth.parseLiveRedirect(url, state)
+-                    XcloudAuth.completeSignIn(context, live)
++                    val redirect = XcloudAuth.parseLiveRedirect(url, state)
++                    XcloudAuth.completeSignIn(context, redirect)
+                     onDone(true)
+                 } catch (error: CancellationException) {
+                     throw error
