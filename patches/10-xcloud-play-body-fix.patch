@@ -1,0 +1,177 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index 32035a02..cf42e746 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -68,6 +68,39 @@ internal fun describeHttpFailure(step: String, code: Int, detail: String?, xErr:
+     }
+ }
+ 
++/**
++ * Body POST /v5/sessions/cloud/play persis seperti klien web xbox.com/play dan xbox-xcloud-player/Greenlight:
++ * kunci `titleId` (huruf kecil di depan), `settings` lengkap, serverId/systemUpdateGroup kosong,
++ * fallbackRegionNames kosong. [clientSessionId] boleh "" (server membuatkan) atau UUID v4.
++ */
++internal fun xcloudPlayBody(titleId: String, locale: String, clientSessionId: String, offsetMinutes: Int): JSONObject {
++    val settings = JSONObject()
++        .put("nanoVersion", "V3;WebrtcTransport.dll")
++        .put("enableTextToSpeech", false)
++        .put("highContrast", 0)
++        .put("locale", locale)
++        .put("useIceConnection", false)
++        .put("timezoneOffsetMinutes", offsetMinutes)
++        .put("sdkType", "web")
++        .put("osName", "windows")
++    return JSONObject()
++        .put("clientSessionId", clientSessionId)
++        .put("titleId", titleId)
++        .put("systemUpdateGroup", "")
++        .put("settings", settings)
++        .put("serverId", "")
++        .put("fallbackRegionNames", JSONArray())
++}
++
++/** Variasi permintaan /play yang dicoba berurutan hanya bila server membalas 5xx. */
++internal class XcloudPlayVariant(val label: String, val sessionId: () -> String, val headers: Map<String, String>)
++
++internal fun xcloudPlayVariants(): List<XcloudPlayVariant> = listOf(
++    XcloudPlayVariant("kosong", { "" }, emptyMap()),
++    XcloudPlayVariant("uuid", { java.util.UUID.randomUUID().toString() }, emptyMap()),
++    XcloudPlayVariant("uuid+xff", { java.util.UUID.randomUUID().toString() }, mapOf("X-Forwarded-For" to XcloudAuth.FORWARDED_FOR)),
++)
++
+ /** Pencocokan productId ke titleId dari respons GET /v2/titles. Murni JSON, tanpa jaringan, supaya bisa dites. */
+ internal object XcloudTitles {
+     private val PRODUCT_ID = Regex("^[0-9A-Za-z]{12}$")
+@@ -179,25 +212,9 @@ internal class XcloudSessionClient(
+      * (xbox-xcloud-player, Greenlight): clientSessionId/systemUpdateGroup/serverId kosong supaya server yang memilih,
+      * fallbackRegionNames kosong, dan tidak ada field market (market hanya dipakai katalog, bukan sesi).
+      */
+-    internal fun playBody(titleId: String, locale: String = "en-US"): JSONObject {
++    internal fun playBody(titleId: String, locale: String = "en-US", clientSessionId: String = ""): JSONObject {
+         val offsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+-        val settings = JSONObject()
+-            .put("nanoVersion", "V3;WebrtcTransport.dll")
+-            .put("enableTextToSpeech", false)
+-            .put("highContrast", 0)
+-            .put("locale", locale)
+-            .put("useIceConnection", false)
+-            .put("timezoneOffsetMinutes", offsetMinutes)
+-            .put("sdkType", "web")
+-            .put("osName", "windows")
+-        val body = JSONObject()
+-            .put("clientSessionId", "")
+-            .put("titleId", titleId)
+-            .put("systemUpdateGroup", "")
+-            .put("settings", settings)
+-            .put("serverId", "")
+-            .put("fallbackRegionNames", JSONArray())
+-        return body
++        return xcloudPlayBody(titleId, locale, clientSessionId, offsetMinutes)
+     }
+ 
+     /** Membuat sesi streaming untuk [titleId] (id numerik judul, bukan product id katalog). */
+@@ -209,8 +226,27 @@ internal class XcloudSessionClient(
+             throw XcloudSessionException("[play] \"$titleId\" masih productId katalog, bukan titleId. Pemetaan /v2/titles belum berhasil, sesi tidak dikirim.")
+         }
+         Log.i(TAG, "play titleId=$titleId region=${gs.region} base=${gs.baseUri}")
+-        val body = playBody(titleId, locale)
+-        val reply = request("POST", "/v5/sessions/cloud/play", body.toString(), "play", "titleId=$titleId region=${gs.region}")
++        val attempts = ArrayList<String>()
++        var failure: XcloudSessionException? = null
++        var reply: Reply? = null
++        for (variant in xcloudPlayVariants()) {
++            val body = playBody(titleId, locale, variant.sessionId()).toString()
++            Log.i(TAG, "play[${variant.label}] headers=${variant.headers.keys} body=$body")
++            try {
++                reply = request("POST", "/v5/sessions/cloud/play", body, "play", "titleId=$titleId region=${gs.region} varian=${variant.label}", variant.headers)
++                break
++            } catch (error: XcloudSessionException) {
++                val code = error.httpCode
++                if (code == null || code < 500) throw error
++                attempts += "${variant.label}: HTTP $code"
++                failure = error
++                delay(400)
++            }
++        }
++        if (reply == null) {
++            val last = failure ?: XcloudSessionException("[play] gagal tanpa respons")
++            throw XcloudSessionException("${last.message} | dicoba: ${attempts.joinToString("; ")} | body terkirim: ${redactBody(playBody(titleId, locale).toString(), 400)}", last.httpCode)
++        }
+         val json = reply.json("play")
+         val id = json.stringOrNull("sessionId")
+             ?: throw XcloudSessionException("[play] respons tidak berisi sessionId (titleId=$titleId) body: ${redactBody(reply.text)}", reply.code)
+@@ -381,8 +417,15 @@ internal class XcloudSessionClient(
+     private fun versionRange(min: Int, max: Int) = JSONObject().put("minVersion", min).put("maxVersion", max)
+ 
+     /** Seperti [execute] di IO dispatcher, tetapi status non-2xx menjadi [XcloudSessionException]. */
+-    private suspend fun request(method: String, path: String, body: String?, step: String, detail: String? = null): Reply {
+-        val reply = withContext(Dispatchers.IO) { execute(method, path, body) }
++    private suspend fun request(
++        method: String,
++        path: String,
++        body: String?,
++        step: String,
++        detail: String? = null,
++        headers: Map<String, String> = emptyMap(),
++    ): Reply {
++        val reply = withContext(Dispatchers.IO) { execute(method, path, body, headers) }
+         if (reply.code !in 200..299) {
+             val message = describeHttpFailure(step, reply.code, detail, reply.xErr, reply.cv, reply.text)
+             Log.w(TAG, message)
+@@ -391,12 +434,13 @@ internal class XcloudSessionClient(
+         return reply
+     }
+ 
+-    private fun execute(method: String, path: String, body: String?): Reply {
++    private fun execute(method: String, path: String, body: String?, extraHeaders: Map<String, String> = emptyMap()): Reply {
+         val builder = Request.Builder().url(gs.baseUri + path)
+             .header("Authorization", "Bearer ${gs.gsToken}")
+             .header("x-gssv-client", "XboxComBrowser")
+             .header("Accept", "application/json")
+             .header("User-Agent", Xcloud.USER_AGENT)
++        extraHeaders.forEach { (name, value) -> builder.header(name, value) }
+         val httpRequest = when (method) {
+             "GET" -> builder.get()
+             "DELETE" -> builder.delete()
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudPlayBodyTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudPlayBodyTest.kt
+new file mode 100644
+index 00000000..cea926da
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudPlayBodyTest.kt
+@@ -0,0 +1,36 @@
++package com.opencloudgaming.opennow
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class XcloudPlayBodyTest {
++    @Test
++    fun bodyMatchesTheWebClientSchema() {
++        val body = xcloudPlayBody("FORTNITE", "en-US", "", 420)
++        assertEquals(setOf("clientSessionId", "titleId", "systemUpdateGroup", "settings", "serverId", "fallbackRegionNames"), body.keys().asSequence().toSet())
++        assertEquals("FORTNITE", body.getString("titleId"))
++        assertEquals("", body.getString("clientSessionId"))
++        assertEquals(0, body.getJSONArray("fallbackRegionNames").length())
++        val settings = body.getJSONObject("settings")
++        assertEquals("V3;WebrtcTransport.dll", settings.getString("nanoVersion"))
++        assertEquals("web", settings.getString("sdkType"))
++        assertEquals("windows", settings.getString("osName"))
++        assertEquals(420, settings.getInt("timezoneOffsetMinutes"))
++        assertFalse(settings.getBoolean("useIceConnection"))
++        assertFalse(settings.getBoolean("enableTextToSpeech"))
++        assertFalse(body.toString().contains("gsToken"))
++    }
++
++    @Test
++    fun variantsGoFromPlainToUuidToForwardedFor() {
++        val variants = xcloudPlayVariants()
++        assertEquals(listOf("kosong", "uuid", "uuid+xff"), variants.map { it.label })
++        assertEquals("", variants[0].sessionId())
++        val uuid = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
++        assertTrue(uuid.matches(variants[1].sessionId()))
++        assertTrue(variants[0].headers.isEmpty() && variants[1].headers.isEmpty())
++        assertEquals(XcloudAuth.FORWARDED_FOR, variants[2].headers["X-Forwarded-For"])
++    }
++}
