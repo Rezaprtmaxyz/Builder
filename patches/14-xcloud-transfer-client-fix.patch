@@ -1,0 +1,312 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+index c3bf957..306a575 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+@@ -117,11 +117,12 @@ internal fun shouldTryF2pLogin(step: String, httpCode: Int?): Boolean = step ==
+  * token GFN dan dari cache katalog xCloud di file prefs yang sama. Kode GFN tidak disentuh.
+  */
+ internal object XcloudAuth {
+-    // Client id launcher resmi Minecraft Java dengan scope MBI_SSL dan redirect desktop.srf: pasangan yang
+-    // dipakai launcher open-source (prismarine-auth "MinecraftJava", scl-core, lyceris) dan diterima
+-    // user.auth.xboxlive.com. Client id lama 0000000048093EE3 menghasilkan token yang ditolak (HTTP 403).
+-    // Token live terikat ke client id, jadi mengganti konstanta ini mewajibkan login ulang.
+-    const val CLIENT_ID = "00000000402b5328"
++    // Client id aplikasi Xbox Game Pass ("APP_GAMEPASS" di xal-rs, dipakai klien open-source xCloud seperti
++    // XStreaming/xbox-xcloud-player), dengan scope MBI_SSL dan redirect desktop.srf. Client id Minecraft Java lama
++    // (00000000402b5328) ditolak saat meminta scope token transfer: "scope has not been pre-authorized for this client
++    // application" (HTTP 400). Token live terikat ke client id, jadi mengganti konstanta ini mewajibkan login ulang;
++    // sesi lama dibuang otomatis oleh [dropStaleClientTokens] lewat penanda K_CLIENT.
++    const val CLIENT_ID = "000000004c20a908"
+     const val SCOPE = "service::user.auth.xboxlive.com::MBI_SSL"
+     const val REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf"
+     const val FORWARDED_FOR = "133.130.100.1"
+@@ -133,7 +134,8 @@ internal object XcloudAuth {
+ 
+     /**
+      * Scope token transfer/MSAL yang diminta klien web xbox.com/play (sendMSALAuth) untuk POST /connect. Ditukar dari
+-     * refresh token live yang sudah tersimpan, bukan dari gsToken. Umurnya pendek (sekitar 15 menit).
++     * refresh token live yang sudah tersimpan (harus diterbitkan untuk [CLIENT_ID] Game Pass), bukan dari gsToken.
++     * Token ada di field `lpt` respons ([parseTransferResponse]). Umurnya pendek (sekitar 15 menit).
+      */
+     const val TRANSFER_SCOPE = "service::http://Passport.NET/purpose::PURPOSE_XBOX_CLOUD_CONSOLE_TRANSFER_TOKEN"
+ 
+@@ -176,6 +178,12 @@ internal object XcloudAuth {
+     private const val K_TRANSFER = "auth_transfer_token"
+     private const val K_TRANSFER_EXP = "auth_transfer_expires"
+ 
++    // Client id penerbit refresh token tersimpan; beda dengan [CLIENT_ID] berarti token lama tidak berlaku lagi.
++    private const val K_CLIENT = "auth_client_id"
++
++    /** Umur token transfer bila respons tidak menyebut expires_in (token ini pendek, sekitar 15 menit). */
++    private const val TRANSFER_FALLBACK_TTL_MS = 10L * 60L * 1000L
++
+     /** Token yang tinggal kurang dari ini dianggap sudah habis. */
+     private const val SKEW_MS = 60_000L
+     private const val USER_TOKEN_FALLBACK_TTL_MS = 14L * 24L * 3600L * 1000L
+@@ -269,6 +277,15 @@ internal object XcloudAuth {
+     )
+ 
+     private fun requestLiveToken(form: Map<String, String>, step: String): XcloudLiveToken {
++        val json = postLiveForm(form, step)
++        val access = json.stringOrNull("access_token")
++            ?: throw XcloudAuthException("[$step] respons tidak berisi access_token", step, 200)
++        val ttlSeconds = json.optLong("expires_in", 3600L)
++        return XcloudLiveToken(access, System.currentTimeMillis() + ttlSeconds * 1000L, json.stringOrNull("refresh_token"))
++    }
++
++    /** POST form ke oauth20_token.srf; non-2xx atau bukan JSON dilempar sebagai [XcloudAuthException] dengan alasan server. */
++    private fun postLiveForm(form: Map<String, String>, step: String): JSONObject {
+         val body = FormBody.Builder().apply { form.forEach { (name, value) -> add(name, value) } }.build()
+         val request = Request.Builder().url(TOKEN_URL).header("Accept", "application/json").post(body).build()
+         val (code, text) = try {
+@@ -281,10 +298,40 @@ internal object XcloudAuth {
+             val reason = json?.stringOrNull("error_description") ?: json?.stringOrNull("error") ?: "respons tidak dikenal"
+             throw XcloudAuthException("[$step] $reason (HTTP $code)", step, code)
+         }
+-        val access = json.stringOrNull("access_token")
+-            ?: throw XcloudAuthException("[$step] respons tidak berisi access_token", step, code)
+-        val ttlSeconds = json.optLong("expires_in", 3600L)
+-        return XcloudLiveToken(access, System.currentTimeMillis() + ttlSeconds * 1000L, json.stringOrNull("refresh_token"))
++        return json
++    }
++
++    /**
++     * Respons penukaran scope token transfer: tokennya ada di field `lpt` (seperti XCloudTokenResponse di xal-rs:
++     * lpt, refresh_token, user_id), bukan access_token. `access_token` hanya dipakai bila `lpt` tidak ada. Pesan error
++     * menyebut nama field yang diterima, tidak pernah nilainya.
++     */
++    internal fun parseTransferResponse(json: JSONObject, nowMs: Long = System.currentTimeMillis()): XcloudLiveToken {
++        val token = json.stringOrNull("lpt") ?: json.stringOrNull("access_token")
++            ?: throw XcloudAuthException(
++                "[connect-token] respons tidak berisi lpt maupun access_token (field: ${json.keys().asSequence().sorted().joinToString(",")})",
++                "connect-token",
++                200,
++            )
++        val ttlMs = json.optLong("expires_in", 0L).takeIf { it > 0L }?.times(1000L) ?: TRANSFER_FALLBACK_TTL_MS
++        return XcloudLiveToken(token, nowMs + ttlMs, null)
++    }
++
++    /** Ada token login tersimpan, tetapi diterbitkan untuk client id lain (atau tanpa penanda): refresh token-nya tidak berlaku. */
++    internal fun isStaleClient(storedClientId: String?, hasStoredTokens: Boolean): Boolean =
++        hasStoredTokens && storedClientId != CLIENT_ID
++
++    /**
++     * Migrasi dari client id lama: semua token `auth_` dibuang (token turunan seperti XSTS dan gsToken ikut, supaya sesi
++     * tidak setengah-lama) sehingga status kembali SIGNED_OUT dan pemanggil meminta login ulang. Tidak berbuat apa-apa
++     * pada instalasi baru atau sesi yang sudah memakai [CLIENT_ID].
++     */
++    private fun dropStaleClientTokens(p: SharedPreferences) {
++        val keys = p.all.keys.filter { it.startsWith(KEY_PREFIX) && it != K_CLIENT }
++        if (!isStaleClient(p.getString(K_CLIENT, null), keys.isNotEmpty())) return
++        val editor = p.edit()
++        keys.forEach { editor.remove(it) }
++        editor.remove(K_CLIENT).apply()
+     }
+ 
+     // ---------------------------------------------------------------- status dan penyimpanan
+@@ -298,6 +345,7 @@ internal object XcloudAuth {
+      */
+     fun status(context: Context): XcloudAuthStatus {
+         val p = prefs(context)
++        dropStaleClientTokens(p)
+         val now = System.currentTimeMillis()
+         fun fresh(token: String, exp: String): Boolean =
+             !p.getString(token, null).isNullOrEmpty() && p.getLong(exp, 0L) - now > SKEW_MS
+@@ -366,9 +414,11 @@ internal object XcloudAuth {
+     /** Dipanggil setelah redirect OAuth ditangkap: dapatkan token live, simpan, lalu tukar sampai gsToken. */
+     suspend fun completeSignIn(context: Context, redirect: XcloudRedirect): XcloudGsSession = withContext(Dispatchers.IO) {
+         val p = prefs(context)
++        dropStaleClientTokens(p)
+         val live = redirect.token
+             ?: exchangeCode(redirect.code ?: throw XcloudAuthException("Redirect login kosong", "oauth"))
+         saveLive(p, live, null)
++        p.edit().putString(K_CLIENT, CLIENT_ID).apply()
+         fromLive(p, live.accessToken)
+     }
+ 
+@@ -387,6 +437,7 @@ internal object XcloudAuth {
+      */
+     suspend fun ensureGsSession(context: Context, offeringId: String = OFFERING_PAID): XcloudGsSession = withContext(Dispatchers.IO) {
+         val p = prefs(context)
++        dropStaleClientTokens(p)
+         val now = System.currentTimeMillis()
+ 
+         // Slot utama: berisi offering berbayar, atau free-to-play bila login berbayar tadi jatuh ke fallback.
+@@ -500,7 +551,7 @@ internal object XcloudAuth {
+             ?.takeIf { it.isNotEmpty() && p.getLong(K_TRANSFER_EXP, 0L) - now > SKEW_MS }
+             ?.let { return@withContext XcloudConnectToken(it, SOURCE_TRANSFER_CACHE) }
+         val refresh = p.getString(K_LIVE_REFRESH, null)?.takeIf { it.isNotEmpty() } ?: return@withContext null
+-        val transfer = requestLiveToken(transferTokenForm(refresh), "connect-token")
++        val transfer = parseTransferResponse(postLiveForm(transferTokenForm(refresh), "connect-token"))
+         p.edit().putString(K_TRANSFER, transfer.accessToken).putLong(K_TRANSFER_EXP, transfer.expiresAtMs).apply()
+         XcloudConnectToken(transfer.accessToken, SOURCE_TRANSFER_REFRESH)
+     }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index 8d33e6b..04f99fc 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -312,11 +312,26 @@ internal fun describeStateFields(json: JSONObject): String = json.keys().asSeque
+ internal fun summarizeState(json: JSONObject): String =
+     "field: [${describeStateFields(json)}] json: ${redactBody(json.toString(), 300)}"
+ 
+-/** Field `details` judul yang menentukan boleh-tidaknya main: kepemilikan, gratis di store, dan batas durasi sesi. */
+-internal fun describeTitleDetails(details: JSONObject?): String {
++/** Field tambahan yang menjelaskan kenapa NoEntitlement: program judul dan program/langganan akun. */
++private val TITLE_EXTRA_FIELDS = listOf("programs", "userPrograms", "userSubscriptions")
++private const val TITLE_EXTRA_LIMIT = 120
++
++/**
++ * Field `details` judul yang menentukan boleh-tidaknya main: kepemilikan, gratis di store, dan batas durasi sesi.
++ * `programs`, `userPrograms`, dan `userSubscriptions` ditambahkan di belakang hanya bila ada di /v2/titles (di [details]
++ * atau, bila tidak ada di sana, di [item] induknya); nilainya dipadatkan, token panjang disamarkan, dan dipotong
++ * [TITLE_EXTRA_LIMIT] karakter per field.
++ */
++internal fun describeTitleDetails(details: JSONObject?, item: JSONObject? = null): String {
+     fun field(name: String): String =
+         if (details == null || !details.has(name) || details.isNull(name)) "?" else details.opt(name).toString()
+-    return "hasEntitlement=${field("hasEntitlement")} isFreeInStore=${field("isFreeInStore")} maxSessionLengthInSeconds=${field("maxSessionLengthInSeconds")}"
++    val base = "hasEntitlement=${field("hasEntitlement")} isFreeInStore=${field("isFreeInStore")} maxSessionLengthInSeconds=${field("maxSessionLengthInSeconds")}"
++    val extras = TITLE_EXTRA_FIELDS.mapNotNull { name ->
++        val source = listOf(details, item).firstOrNull { it != null && it.has(name) && !it.isNull(name) }
++            ?: return@mapNotNull null
++        "$name=${redactBody(source.opt(name).toString(), TITLE_EXTRA_LIMIT)}"
++    }
++    return (listOf(base) + extras).joinToString(" ")
+ }
+ 
+ /** Pencocokan productId ke titleId dari respons GET /v2/titles. Murni JSON, tanpa jaringan, supaya bisa dites. */
+@@ -341,6 +356,7 @@ internal object XcloudTitles {
+         val wanted = productId.trim()
+         val titleIds = LinkedHashSet<String>()
+         var matchedDetails: JSONObject? = null
++        var matchedItem: JSONObject? = null
+         var via = ""
+         for (index in 0 until items.length()) {
+             val item = items.optJSONObject(index) ?: continue
+@@ -358,6 +374,7 @@ internal object XcloudTitles {
+                 if (titleIds.isEmpty()) {
+                     via = if (title == wanted) "titleId sama" else "productId cocok"
+                     matchedDetails = details
++                    matchedItem = item
+                 }
+                 titleIds += title
+             }
+@@ -365,7 +382,7 @@ internal object XcloudTitles {
+         val first = titleIds.firstOrNull()
+             ?: return Lookup(null, items.length(), describeShape(items))
+         val note = if (titleIds.size > 1) "$via, ${titleIds.size} kandidat: ${titleIds.joinToString()}" else via
+-        val entitlement = describeTitleDetails(matchedDetails)
++        val entitlement = describeTitleDetails(matchedDetails, matchedItem)
+         return Lookup(XcloudTitle(first, note, entitlement), items.length(), "", entitlement)
+     }
+ 
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudTransferTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudTransferTest.kt
+new file mode 100644
+index 0000000..7942e0c
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudTransferTest.kt
+@@ -0,0 +1,104 @@
++package com.opencloudgaming.opennow
++
++import org.json.JSONObject
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotEquals
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Test
++
++class XcloudTransferTest {
++    @Test
++    fun loginUsesTheGamePassClientAndNotTheMinecraftOneThatWasRejected() {
++        assertEquals("000000004c20a908", XcloudAuth.CLIENT_ID)
++        assertNotEquals("00000000402b5328", XcloudAuth.CLIENT_ID)
++        assertTrue(XcloudAuth.authorizeUrl("s").contains("client_id=000000004c20a908"))
++        assertEquals(XcloudAuth.CLIENT_ID, XcloudAuth.transferTokenForm("r")["client_id"])
++    }
++
++    @Test
++    fun transferTokenIsReadFromLptWithAccessTokenAsFallback() {
++        val now = 1_000_000L
++        val fromLpt = XcloudAuth.parseTransferResponse(JSONObject("""{"lpt":"LPT-VALUE","refresh_token":"r","user_id":"u","expires_in":900}"""), now)
++        assertEquals("LPT-VALUE", fromLpt.accessToken)
++        assertEquals(now + 900_000L, fromLpt.expiresAtMs)
++        // Refresh token dari respons ini tidak dibawa: refresh token login tidak boleh tertimpa.
++        assertEquals(null, fromLpt.refreshToken)
++
++        val fromAccess = XcloudAuth.parseTransferResponse(JSONObject("""{"access_token":"ACCESS-VALUE"}"""), now)
++        assertEquals("ACCESS-VALUE", fromAccess.accessToken)
++        assertEquals(now + 10L * 60L * 1000L, fromAccess.expiresAtMs)
++
++        val both = XcloudAuth.parseTransferResponse(JSONObject("""{"lpt":"LPT-VALUE","access_token":"ACCESS-VALUE"}"""), now)
++        assertEquals("LPT-VALUE", both.accessToken)
++    }
++
++    @Test
++    fun responseWithoutATokenFieldNamesTheFieldsButNeverTheValues() {
++        val error = try {
++            XcloudAuth.parseTransferResponse(JSONObject("""{"user_id":"USER-SECRET","refresh_token":"REFRESH-SECRET"}"""))
++            fail("respons tanpa lpt/access_token harus ditolak")
++            return
++        } catch (error: XcloudAuthException) {
++            error
++        }
++        val message = error.message.orEmpty()
++        assertEquals("connect-token", error.step)
++        assertTrue(message, message.contains("lpt"))
++        assertTrue(message, message.contains("refresh_token,user_id"))
++        assertFalse(message, message.contains("SECRET"))
++    }
++
++    @Test
++    fun storedTokensFromAnotherClientAreStaleButFreshInstallsAreNot() {
++        assertTrue(XcloudAuth.isStaleClient(null, hasStoredTokens = true))
++        assertTrue(XcloudAuth.isStaleClient("00000000402b5328", hasStoredTokens = true))
++        assertFalse(XcloudAuth.isStaleClient(XcloudAuth.CLIENT_ID, hasStoredTokens = true))
++        assertFalse(XcloudAuth.isStaleClient(null, hasStoredTokens = false))
++        assertFalse(XcloudAuth.isStaleClient("00000000402b5328", hasStoredTokens = false))
++    }
++
++    @Test
++    fun titleDetailsKeepTheBaseSummaryWhenExtraFieldsAreAbsent() {
++        val details = JSONObject("""{"hasEntitlement":false,"isFreeInStore":false,"maxSessionLengthInSeconds":1800}""")
++        assertEquals("hasEntitlement=false isFreeInStore=false maxSessionLengthInSeconds=1800", describeTitleDetails(details))
++        assertEquals("hasEntitlement=? isFreeInStore=? maxSessionLengthInSeconds=?", describeTitleDetails(null))
++    }
++
++    @Test
++    fun titleDetailsAppendProgramsAndSubscriptionsWhenPresent() {
++        val details = JSONObject(
++            """{"hasEntitlement":false,"isFreeInStore":false,"maxSessionLengthInSeconds":1800,"programs":["XGPUWEB"],"userPrograms":[],"userSubscriptions":["GamePassCore"]}""",
++        )
++        val text = describeTitleDetails(details)
++        assertTrue(text, text.startsWith("hasEntitlement=false isFreeInStore=false maxSessionLengthInSeconds=1800 "))
++        assertTrue(text, text.contains("""programs=["XGPUWEB"]"""))
++        assertTrue(text, text.contains("userPrograms=[]"))
++        assertTrue(text, text.contains("""userSubscriptions=["GamePassCore"]"""))
++    }
++
++    @Test
++    fun titleDetailsFallBackToTheParentItemAndTruncateLongValues() {
++        val details = JSONObject("""{"hasEntitlement":true}""")
++        val many = (0 until 60).joinToString(",") { "\"s$it\"" }
++        val item = JSONObject("""{"userSubscriptions":[$many],"programs":["${"A".repeat(60)}"]}""")
++        val text = describeTitleDetails(details, item)
++        assertTrue(text, text.contains("userSubscriptions=[\"s0\",\"s1\""))
++        // Satu field dipotong tepat 120 karakter (userSubscriptions paling belakang); token-like panjang disamarkan.
++        assertEquals(120, text.substringAfter("userSubscriptions=").length)
++        assertTrue(text, text.contains("programs=[\"<token>\"]"))
++        assertFalse(text, text.contains("A".repeat(60)))
++    }
++
++    @Test
++    fun titleLookupPutsTheExtendedSummaryOnTheTitleAndTheLookup() {
++        val json = """{"results":[{"titleId":"1717113201","details":{"productId":"BT5P2X999VH2","hasEntitlement":false,"isFreeInStore":false,"maxSessionLengthInSeconds":1800},"programs":["XGPUWEB"]}]}"""
++        val lookup = XcloudTitles.lookup(json, "BT5P2X999VH2")
++        val expected = "hasEntitlement=false isFreeInStore=false maxSessionLengthInSeconds=1800 programs=[\"XGPUWEB\"]"
++        assertEquals(expected, lookup.entitlement)
++        assertEquals(expected, lookup.match!!.entitlement)
++        val message = describeNoEntitlement("[play] HTTP 400 body: x", XcloudAuth.OFFERING_PAID, lookup.match!!.entitlement)
++        assertTrue(message, message.contains("programs=[\"XGPUWEB\"]"))
++    }
++}
