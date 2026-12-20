@@ -1,0 +1,894 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index 90dc006..74d2906 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -599,11 +599,36 @@ private class XcloudNativeSession(private val context: Context) {
+     suspend fun connect(productId: String, onStatus: (String) -> Unit) {
+         onStatus("Masuk ke akun xCloud...")
+         val gs = XcloudAuth.ensureGsSession(context)
+-        val sessionClient = XcloudSessionClient(gs)
++        var sessionClient = newSessionClient(gs)
+         onStatus("Mencari game di ${gs.region}...")
+         val title = sessionClient.resolveTitleId(productId)
+         onStatus("Membuat sesi stream...")
+-        val created = sessionClient.startPlay(title.titleId)
++        val created = try {
++            sessionClient.startPlay(title.titleId, entitlement = title.entitlement)
++        } catch (denied: XcloudSessionException) {
++            // Akun tanpa hak main di offering berbayar: coba sekali lewat offering free-to-play (judul gratis seperti Fortnite).
++            if (!shouldRetryWithF2p(denied.message, gs.offeringId)) throw denied
++            onStatus("Judul ini tidak termasuk langganan akun, mencoba jalur free-to-play...")
++            val f2pGs = try {
++                XcloudAuth.ensureGsSession(context, XcloudAuth.OFFERING_F2P)
++            } catch (error: XcloudAuthException) {
++                throw XcloudSessionException(
++                    "${denied.message} | jalur ${XcloudAuth.OFFERING_F2P} gagal disiapkan: ${error.message}",
++                    denied.httpCode,
++                    error,
++                )
++            }
++            val f2pClient = newSessionClient(f2pGs)
++            try {
++                f2pClient.startPlay(title.titleId, entitlement = title.entitlement).also { sessionClient = f2pClient }
++            } catch (second: XcloudSessionException) {
++                throw XcloudSessionException(
++                    "${second.message} | offering ${gs.offeringId} sebelumnya juga NoEntitlement",
++                    second.httpCode,
++                    second,
++                )
++            }
++        }
+         client = sessionClient
+         session = created
+         sessionClient.awaitReady(created) { state -> onStatus(statusText(state)) }
+@@ -613,6 +638,10 @@ private class XcloudNativeSession(private val context: Context) {
+         sessionClient.negotiate(created, webRtc)
+     }
+ 
++    /** Klien sesi dengan pemasok token /connect: token transfer akun Microsoft, nilainya tidak pernah dilog. */
++    private fun newSessionClient(gs: XcloudGsSession) =
++        XcloudSessionClient(gs, connectToken = { XcloudAuth.connectToken(context) })
++
+     suspend fun keepAlive() {
+         val sessionClient = client ?: return
+         val current = session ?: return
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+index 8832f2c..c3bf957 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+@@ -78,8 +78,31 @@ internal class XcloudRedirect(val token: XcloudLiveToken?, val code: String?)
+ 
+ internal enum class XcloudAuthStatus { SIGNED_OUT, LIVE_ONLY, GS_EXPIRED, READY }
+ 
+-/** Hasil akhir login GSSV: token sesi streaming dan alamat region yang dipilih. */
+-internal data class XcloudGsSession(val gsToken: String, val baseUri: String, val region: String, val expiresAtMs: Long)
++/**
++ * Hasil akhir login GSSV: token sesi streaming dan alamat region yang dipilih. [offeringId] mencatat offering yang
++ * dipakai login (Game Pass berbayar atau free-to-play); isinya bukan token dan aman ditampilkan di pesan error.
++ */
++internal data class XcloudGsSession(
++    val gsToken: String,
++    val baseUri: String,
++    val region: String,
++    val expiresAtMs: Long,
++    val offeringId: String = XcloudAuth.OFFERING_PAID,
++)
++
++/**
++ * Token untuk POST {sessionPath}/connect. [source] menjelaskan dari mana token berasal (aman dilog dan ditampilkan);
++ * [value] tidak pernah boleh masuk log maupun pesan error, jadi [toString] sengaja tidak memuatnya.
++ */
++internal class XcloudConnectToken(val value: String, val source: String) {
++    override fun toString(): String = "XcloudConnectToken(source=$source)"
++}
++
++/**
++ * Login GSSV dengan offering Game Pass berbayar gagal dengan 4xx: akun mungkin tidak punya langganan, jadi offering
++ * free-to-play layak dicoba. Kegagalan lain (jaringan, region tidak ditawarkan) tidak ada hubungannya dengan offering.
++ */
++internal fun shouldTryF2pLogin(step: String, httpCode: Int?): Boolean = step == "gssv-login" && httpCode != null && httpCode in 400..499
+ 
+ /**
+  * Alur login xCloud native, tanpa memuat xbox.com/play:
+@@ -104,13 +127,28 @@ internal object XcloudAuth {
+     const val FORWARDED_FOR = "133.130.100.1"
+     const val REGION = "JapanEast"
+ 
++    /** Offering Game Pass berbayar (dicoba dulu) dan offering free-to-play (dipakai bila akun tidak punya hak main). */
++    const val OFFERING_PAID = "xgpuweb"
++    const val OFFERING_F2P = "xgpuwebf2p"
++
++    /**
++     * Scope token transfer/MSAL yang diminta klien web xbox.com/play (sendMSALAuth) untuk POST /connect. Ditukar dari
++     * refresh token live yang sudah tersimpan, bukan dari gsToken. Umurnya pendek (sekitar 15 menit).
++     */
++    const val TRANSFER_SCOPE = "service::http://Passport.NET/purpose::PURPOSE_XBOX_CLOUD_CONSOLE_TRANSFER_TOKEN"
++
++    /** Label sumber token /connect untuk log dan pesan error; bukan nilai token. */
++    const val SOURCE_TRANSFER_REFRESH = "transfer-token (dari refresh token live)"
++    const val SOURCE_TRANSFER_CACHE = "transfer-token (cache)"
++
+     private const val AUTHORIZE_URL = "https://login.live.com/oauth20_authorize.srf"
+     private const val TOKEN_URL = "https://login.live.com/oauth20_token.srf"
+     private const val USER_AUTH_URL = "https://user.auth.xboxlive.com/user/authenticate"
+     private const val XSTS_URL = "https://xsts.auth.xboxlive.com/xsts/authorize"
+-    private const val GSSV_LOGIN_URL = "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user"
+     private const val GSSV_RELYING_PARTY = "http://gssv.xboxlive.com/"
+-    private const val OFFERING_ID = "xgpuweb"
++
++    /** Alamat login GSSV per offering: setiap offering punya host sendiri di gssv-play-prod. */
++    fun gsLoginUrl(offeringId: String): String = "https://$offeringId.gssv-play-prod.xboxlive.com/v2/login/user"
+ 
+     private const val PREFS = "opennow_xcloud"
+     private const val KEY_PREFIX = "auth_"
+@@ -126,6 +164,17 @@ internal object XcloudAuth {
+     private const val K_GS_EXP = "auth_gs_expires"
+     private const val K_GS_BASE = "auth_gs_base_uri"
+     private const val K_GS_REGION = "auth_gs_region"
++    private const val K_GS_OFFERING = "auth_gs_offering"
++
++    // Slot kedua: sesi offering free-to-play yang diminta eksplisit saat slot utama berisi offering berbayar.
++    private const val K_F2P_GS = "auth_f2p_gs_token"
++    private const val K_F2P_GS_EXP = "auth_f2p_gs_expires"
++    private const val K_F2P_GS_BASE = "auth_f2p_gs_base_uri"
++    private const val K_F2P_GS_REGION = "auth_f2p_gs_region"
++
++    // Token transfer untuk POST /connect, umurnya pendek.
++    private const val K_TRANSFER = "auth_transfer_token"
++    private const val K_TRANSFER_EXP = "auth_transfer_expires"
+ 
+     /** Token yang tinggal kurang dari ini dianggap sudah habis. */
+     private const val SKEW_MS = 60_000L
+@@ -278,7 +327,14 @@ internal object XcloudAuth {
+     private fun readGs(p: SharedPreferences): XcloudGsSession? {
+         val token = p.getString(K_GS, null)?.takeIf { it.isNotEmpty() } ?: return null
+         val base = p.getString(K_GS_BASE, null)?.takeIf { it.isNotEmpty() } ?: return null
+-        return XcloudGsSession(token, base, p.getString(K_GS_REGION, null) ?: REGION, p.getLong(K_GS_EXP, 0L))
++        val offering = p.getString(K_GS_OFFERING, null)?.takeIf { it.isNotEmpty() } ?: OFFERING_PAID
++        return XcloudGsSession(token, base, p.getString(K_GS_REGION, null) ?: REGION, p.getLong(K_GS_EXP, 0L), offering)
++    }
++
++    private fun readF2pGs(p: SharedPreferences): XcloudGsSession? {
++        val token = p.getString(K_F2P_GS, null)?.takeIf { it.isNotEmpty() } ?: return null
++        val base = p.getString(K_F2P_GS_BASE, null)?.takeIf { it.isNotEmpty() } ?: return null
++        return XcloudGsSession(token, base, p.getString(K_F2P_GS_REGION, null) ?: REGION, p.getLong(K_F2P_GS_EXP, 0L), OFFERING_F2P)
+     }
+ 
+     /** Hapus semua token native. Cache katalog di file prefs yang sama tidak ikut terhapus. */
+@@ -329,47 +385,126 @@ internal object XcloudAuth {
+      * (XSTS, user, live, lalu refresh token). Bila semuanya habis: [XcloudAuthException] dengan step
+      * "session", dan pemanggil perlu membuka [launchLogin] lagi.
+      */
+-    suspend fun ensureGsSession(context: Context): XcloudGsSession = withContext(Dispatchers.IO) {
++    suspend fun ensureGsSession(context: Context, offeringId: String = OFFERING_PAID): XcloudGsSession = withContext(Dispatchers.IO) {
+         val p = prefs(context)
+         val now = System.currentTimeMillis()
++
++        // Slot utama: berisi offering berbayar, atau free-to-play bila login berbayar tadi jatuh ke fallback.
++        // Permintaan bawaan (berbayar) menerima isi slot apa pun supaya akun tanpa Game Pass tidak login ulang tiap main.
++        readGs(p)
++            ?.takeIf { (offeringId == OFFERING_PAID || it.offeringId == offeringId) && it.expiresAtMs - now > SKEW_MS }
++            ?.let { return@withContext it }
++        if (offeringId == OFFERING_PAID) return@withContext fromXsts(p, obtainXsts(p))
++
++        // Free-to-play diminta eksplisit (mis. setelah NoEntitlement di offering berbayar): slot kedua, login sendiri.
++        readF2pGs(p)?.takeIf { it.expiresAtMs - now > SKEW_MS }?.let { return@withContext it }
++        val gs = requestGsLogin(obtainXsts(p), offeringId)
++        saveF2pGs(p, gs)
++        gs
++    }
++
++    /**
++     * XSTS yang masih berlaku, atau diturunkan dari token tersimpan yang paling dekat ke hasil (user, live, lalu
++     * refresh token). Bila semuanya habis: [XcloudAuthException] dengan step "session".
++     */
++    private fun obtainXsts(p: SharedPreferences): String {
++        val now = System.currentTimeMillis()
+         fun valid(token: String, exp: String): String? =
+             p.getString(token, null)?.takeIf { it.isNotEmpty() && p.getLong(exp, 0L) - now > SKEW_MS }
+ 
+-        readGs(p)?.takeIf { it.expiresAtMs - now > SKEW_MS }?.let { return@withContext it }
+-        valid(K_XSTS, K_XSTS_EXP)?.let { return@withContext fromXsts(p, it) }
+-        valid(K_USER, K_USER_EXP)?.let { return@withContext fromUser(p, it) }
+-        valid(K_LIVE, K_LIVE_EXP)?.let { return@withContext fromLive(p, it) }
++        valid(K_XSTS, K_XSTS_EXP)?.let { return it }
++        valid(K_USER, K_USER_EXP)?.let { return xstsFromUser(p, it) }
++        valid(K_LIVE, K_LIVE_EXP)?.let { return xstsFromLive(p, it) }
+         p.getString(K_LIVE_REFRESH, null)?.takeIf { it.isNotEmpty() }?.let { refresh ->
+             val live = refreshLive(refresh)
+             saveLive(p, live, refresh)
+-            return@withContext fromLive(p, live.accessToken)
++            return xstsFromLive(p, live.accessToken)
+         }
+         throw XcloudAuthException("Sesi xCloud sudah habis, login ulang dulu", "session")
+     }
+ 
+-    private fun fromLive(p: SharedPreferences, liveToken: String): XcloudGsSession {
++    private fun fromLive(p: SharedPreferences, liveToken: String): XcloudGsSession = fromXsts(p, xstsFromLive(p, liveToken))
++
++    private fun xstsFromLive(p: SharedPreferences, liveToken: String): String {
+         val user = requestUserToken(liveToken)
+         p.edit().putString(K_USER, user.token).putLong(K_USER_EXP, user.expiresAtMs).putString(K_USER_HASH, user.userHash).apply()
+-        return fromUser(p, user.token)
++        return xstsFromUser(p, user.token)
+     }
+ 
+-    private fun fromUser(p: SharedPreferences, userToken: String): XcloudGsSession {
++    private fun xstsFromUser(p: SharedPreferences, userToken: String): String {
+         val xsts = requestXsts(userToken)
+         p.edit().putString(K_XSTS, xsts.token).putLong(K_XSTS_EXP, xsts.expiresAtMs).apply()
+-        return fromXsts(p, xsts.token)
++        return xsts.token
+     }
+ 
++    /**
++     * Login GSSV ke offering berbayar dulu. Kalau ditolak 4xx (akun tanpa Game Pass), offering free-to-play dicoba
++     * dan hasilnya disimpan di slot utama dengan penanda offering-nya. Bila keduanya gagal, kedua alasan dilaporkan.
++     */
+     private fun fromXsts(p: SharedPreferences, xstsToken: String): XcloudGsSession {
+-        val gs = requestGsLogin(xstsToken)
++        val gs = try {
++            requestGsLogin(xstsToken, OFFERING_PAID)
++        } catch (paid: XcloudAuthException) {
++            if (!shouldTryF2pLogin(paid.step, paid.httpCode)) throw paid
++            try {
++                requestGsLogin(xstsToken, OFFERING_F2P)
++            } catch (f2p: XcloudAuthException) {
++                throw XcloudAuthException(
++                    "${paid.message} | lalu offering $OFFERING_F2P: ${f2p.message}",
++                    paid.step,
++                    paid.httpCode,
++                    paid,
++                )
++            }
++        }
+         p.edit()
+             .putString(K_GS, gs.gsToken)
+             .putString(K_GS_BASE, gs.baseUri)
+             .putString(K_GS_REGION, gs.region)
++            .putString(K_GS_OFFERING, gs.offeringId)
+             .putLong(K_GS_EXP, gs.expiresAtMs)
+             .apply()
+         return gs
+     }
+ 
++    private fun saveF2pGs(p: SharedPreferences, gs: XcloudGsSession) {
++        p.edit()
++            .putString(K_F2P_GS, gs.gsToken)
++            .putString(K_F2P_GS_BASE, gs.baseUri)
++            .putString(K_F2P_GS_REGION, gs.region)
++            .putLong(K_F2P_GS_EXP, gs.expiresAtMs)
++            .apply()
++    }
++
++    // ---------------------------------------------------------------- token transfer untuk /connect
++
++    /** Form tukar refresh token live dengan token transfer; client id dan redirect sama dengan login biasa. */
++    internal fun transferTokenForm(refreshToken: String): Map<String, String> = mapOf(
++        "client_id" to CLIENT_ID,
++        "refresh_token" to refreshToken,
++        "grant_type" to "refresh_token",
++        "redirect_uri" to REDIRECT_URI,
++        "scope" to TRANSFER_SCOPE,
++    )
++
++    /**
++     * `userToken` untuk POST {sessionPath}/connect, seperti sendMSALAuth di klien web: token transfer akun Microsoft,
++     * bukan gsToken. Memakai cache bila masih berlaku; kalau tidak, menukar refresh token live yang sudah tersimpan
++     * (refresh token baru dari respons ini sengaja tidak disimpan, supaya refresh token login tidak tertimpa).
++     * Null bila tidak ada refresh token. Kegagalan penukaran dilempar sebagai [XcloudAuthException] (step "connect-token").
++     */
++    suspend fun connectToken(context: Context): XcloudConnectToken? = withContext(Dispatchers.IO) {
++        val p = prefs(context)
++        val now = System.currentTimeMillis()
++        p.getString(K_TRANSFER, null)
++            ?.takeIf { it.isNotEmpty() && p.getLong(K_TRANSFER_EXP, 0L) - now > SKEW_MS }
++            ?.let { return@withContext XcloudConnectToken(it, SOURCE_TRANSFER_CACHE) }
++        val refresh = p.getString(K_LIVE_REFRESH, null)?.takeIf { it.isNotEmpty() } ?: return@withContext null
++        val transfer = requestLiveToken(transferTokenForm(refresh), "connect-token")
++        p.edit().putString(K_TRANSFER, transfer.accessToken).putLong(K_TRANSFER_EXP, transfer.expiresAtMs).apply()
++        XcloudConnectToken(transfer.accessToken, SOURCE_TRANSFER_REFRESH)
++    }
++
+     private class Stamped(val token: String, val userHash: String?, val expiresAtMs: Long)
+ 
+     private fun requestUserToken(liveToken: String): Stamped {
+@@ -412,10 +547,10 @@ internal object XcloudAuth {
+         return parseStamped(json, "xsts", XSTS_FALLBACK_TTL_MS)
+     }
+ 
+-    private fun requestGsLogin(xstsToken: String): XcloudGsSession {
+-        val body = JSONObject().put("token", xstsToken).put("offeringId", OFFERING_ID)
++    private fun requestGsLogin(xstsToken: String, offeringId: String): XcloudGsSession {
++        val body = JSONObject().put("token", xstsToken).put("offeringId", offeringId)
+         val json = postJson(
+-            GSSV_LOGIN_URL,
++            gsLoginUrl(offeringId),
+             body,
+             "gssv-login",
+             mapOf("X-Forwarded-For" to FORWARDED_FOR, "x-gssv-client" to "XboxComBrowser"),
+@@ -441,7 +576,7 @@ internal object XcloudAuth {
+             "gssv-login",
+         )
+         val ttlSeconds = json.optLong("durationInSeconds", 14_400L)
+-        return XcloudGsSession(gsToken, resolvedBase, REGION, System.currentTimeMillis() + ttlSeconds * 1000L)
++        return XcloudGsSession(gsToken, resolvedBase, REGION, System.currentTimeMillis() + ttlSeconds * 1000L, offeringId)
+     }
+ 
+     private fun parseStamped(json: JSONObject, step: String, fallbackTtlMs: Long): Stamped {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index db56cc1..8d33e6b 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -54,8 +54,11 @@ internal data class XcloudSession(
+     val hasQueueConfig: Boolean = false,
+ )
+ 
+-/** Hasil pemetaan productId katalog ke titleId sesi; [via] menjelaskan field mana yang cocok (untuk log dan pesan error). */
+-internal data class XcloudTitle(val titleId: String, val via: String)
++/**
++ * Hasil pemetaan productId katalog ke titleId sesi; [via] menjelaskan field mana yang cocok (untuk log dan pesan error).
++ * [entitlement] meringkas field hak main judul dari /v2/titles (lihat [describeTitleDetails]); kosong bila tidak dipetakan.
++ */
++internal data class XcloudTitle(val titleId: String, val via: String, val entitlement: String = "")
+ 
+ /** Segmen path sesi yang aman ditampilkan; segmen lain (id sesi) disamarkan jadi `<id>`. */
+ private val SESSION_PATH_WORDS = setOf("sessions", "cloud", "home", "play", "state", "sdp", "ice", "keepalive", "connect", "configuration", "titles")
+@@ -115,9 +118,20 @@ internal fun parsePlayResponse(json: JSONObject): XcloudSession? {
+ internal fun describeSession(session: XcloudSession): String =
+     "sesi=${redactSessionPath(session.sessionPath)} queueConfig=${if (session.hasQueueConfig) "ada" else "tidak ada"}"
+ 
+-/** Pesan error langkah HTTP xCloud: kode, konteks (titleId/region), header diagnostik, dan isi body asli yang disamarkan. */
+-internal fun describeHttpFailure(step: String, code: Int, detail: String?, xErr: String?, cv: String?, body: String): String {
+-    val hint = if (code == 401 || code == 403) " (gsToken ditolak, mungkin kedaluwarsa)" else ""
++/**
++ * Pesan error langkah HTTP xCloud: kode, konteks (titleId/region), header diagnostik, dan isi body asli yang disamarkan.
++ * [authHint] menggantikan petunjuk bawaan untuk 401/403 ("gsToken ditolak"), mis. "" untuk langkah yang tokennya bukan gsToken.
++ */
++internal fun describeHttpFailure(
++    step: String,
++    code: Int,
++    detail: String?,
++    xErr: String?,
++    cv: String?,
++    body: String,
++    authHint: String? = null,
++): String {
++    val hint = authHint ?: if (code == 401 || code == 403) " (gsToken ditolak, mungkin kedaluwarsa)" else ""
+     val text = redactBody(body)
+     return buildString {
+         append("[$step] HTTP $code$hint")
+@@ -242,6 +256,52 @@ internal fun xcloudStatusText(state: String): String = when (state) {
+     else -> "Status server: $state"
+ }
+ 
++/** Setelah POST /connect sukses, server perlu waktu pindah dari ReadyToConnect ke Provisioned: batas tunggu diperpanjang segini. */
++internal const val POST_CONNECT_TIMEOUT_MS = 120_000L
++
++/** Batas tunggu baru setelah /connect terkirim: tidak pernah memendek, dan minimal [POST_CONNECT_TIMEOUT_MS] dari sekarang. */
++internal fun postConnectDeadline(currentDeadlineMs: Long, nowMs: Long): Long = maxOf(currentDeadlineMs, nowMs + POST_CONNECT_TIMEOUT_MS)
++
++/** Body POST /connect persis seperti klien web: hanya `userToken`. */
++internal fun connectRequestBody(userToken: String): JSONObject = JSONObject().put("userToken", userToken)
++
++/**
++ * Pesan error POST /connect: kode HTTP, MS-CV, X-Err, sumber token ([tokenSource], label bukan nilai), dan body asli yang
++ * disamarkan. Nilai [userToken] dibuang dari body (juga dalam bentuk ter-escape JSON) kalau server kebetulan
++ * mengembalikannya, di luar penyamaran token panjang yang sudah ada. Petunjuk "gsToken ditolak" tidak dipakai di sini
++ * karena yang ditolak adalah userToken.
++ */
++internal fun describeConnectFailure(
++    sessionInfo: String,
++    tokenSource: String,
++    userToken: String?,
++    code: Int,
++    xErr: String?,
++    cv: String?,
++    body: String,
++): String {
++    var safeBody = body
++    if (!userToken.isNullOrEmpty()) {
++        safeBody = safeBody.replace(userToken, "<token>").replace(JSONObject.quote(userToken).trim('"'), "<token>")
++    }
++    return describeHttpFailure("connect", code, "$sessionInfo tokenSource=$tokenSource", xErr, cv, safeBody, authHint = "")
++}
++
++/** POST /play ditolak karena akun tidak berhak atas judul itu: HTTP 400 dengan kode `NoEntitlement` di body. */
++internal fun isNoEntitlementFailure(message: String?): Boolean = message != null && message.contains("NoEntitlement")
++
++/**
++ * Pesan NoEntitlement untuk layar: offering yang dipakai dan ringkasan hak main judul dari /v2/titles
++ * ([entitlement], format [describeTitleDetails]) di depan, lalu pesan asli server (kode HTTP, X-Err, MS-CV, body).
++ */
++internal fun describeNoEntitlement(original: String, offeringId: String, entitlement: String): String =
++    "[play] NoEntitlement: akun ini belum berhak memainkan judul ini lewat offering $offeringId. " +
++        "offeringId=$offeringId ${entitlement.ifBlank { describeTitleDetails(null) }} | $original"
++
++/** Coba offering free-to-play hanya bila ditolak NoEntitlement dan offering yang dipakai belum free-to-play. */
++internal fun shouldRetryWithF2p(message: String?, currentOfferingId: String): Boolean =
++    currentOfferingId != XcloudAuth.OFFERING_F2P && isNoEntitlementFailure(message)
++
+ /** Daftar nama field (dan sub-field objek) respons /state, mis. `errorDetails{code,message}, state, waitingTimes{...}`. */
+ internal fun describeStateFields(json: JSONObject): String = json.keys().asSequence().sorted().joinToString(", ") { key ->
+     val child = json.optJSONObject(key)
+@@ -305,7 +365,8 @@ internal object XcloudTitles {
+         val first = titleIds.firstOrNull()
+             ?: return Lookup(null, items.length(), describeShape(items))
+         val note = if (titleIds.size > 1) "$via, ${titleIds.size} kandidat: ${titleIds.joinToString()}" else via
+-        return Lookup(XcloudTitle(first, note), items.length(), "", describeTitleDetails(matchedDetails))
++        val entitlement = describeTitleDetails(matchedDetails)
++        return Lookup(XcloudTitle(first, note, entitlement), items.length(), "", entitlement)
+     }
+ 
+     /** Bentuk item pertama, supaya struktur /v2/titles yang tak terduga langsung kelihatan di pesan error. */
+@@ -361,10 +422,11 @@ internal class XcloudSessionClient(
+     private val gs: XcloudGsSession,
+     private val http: OkHttpClient = XcloudAuth.http,
+     /**
+-     * Pemasok `userToken` untuk POST {sessionPath}/connect, dipanggil hanya saat state ReadyToConnect dan tidak pernah
+-     * dilog. Bawaannya null: XcloudAuth belum menyimpan token jenis itu (hanya token live, user, XSTS, dan gsToken).
++     * Pemasok token untuk POST {sessionPath}/connect (di aplikasi: `XcloudAuth.connectToken`), dipanggil sekali per
++     * [awaitReady] saat state pertama kali ReadyToConnect. Nilainya tidak pernah dilog atau masuk pesan error. Null
++     * berarti token tidak tersedia; kegagalan mengambilnya dilempar apa adanya (dibungkus [XcloudSessionException]).
+      */
+-    private val connectToken: () -> String? = { null },
++    private val connectToken: suspend () -> XcloudConnectToken? = { null },
+ ) {
+     @Volatile
+     private var lastState: String? = null
+@@ -390,26 +452,32 @@ internal class XcloudSessionClient(
+         return xcloudPlayBody(titleId, locale, clientSessionId, offsetMinutes)
+     }
+ 
+-    /** Membuat sesi streaming untuk [titleId] (id numerik judul, bukan product id katalog). */
+-    suspend fun startPlay(titleId: String, locale: String = "en-US"): XcloudSession {
++    /**
++     * Membuat sesi streaming untuk [titleId] (id numerik judul, bukan product id katalog). [entitlement] adalah ringkasan
++     * hak main judul dari [XcloudTitle.entitlement]; dipakai hanya untuk pesan error NoEntitlement.
++     */
++    suspend fun startPlay(titleId: String, locale: String = "en-US", entitlement: String = ""): XcloudSession {
+         if (titleId.isBlank()) {
+             throw XcloudSessionException("[play] titleId kosong: judul belum berhasil dipetakan dari productId")
+         }
+         if (XcloudTitles.looksLikeProductId(titleId)) {
+             throw XcloudSessionException("[play] \"$titleId\" masih productId katalog, bukan titleId. Pemetaan /v2/titles belum berhasil, sesi tidak dikirim.")
+         }
+-        Log.i(TAG, "play titleId=$titleId region=${gs.region} base=${gs.baseUri}")
++        logInfo("play titleId=$titleId region=${gs.region} offering=${gs.offeringId} base=${gs.baseUri}")
+         val attempts = ArrayList<String>()
+         var failure: XcloudSessionException? = null
+         var reply: Reply? = null
+         for (variant in xcloudPlayVariants()) {
+             val body = playBody(titleId, locale, variant.sessionId()).toString()
+-            Log.i(TAG, "play[${variant.label}] headers=${variant.headers.keys} body=$body")
++            logInfo("play[${variant.label}] headers=${variant.headers.keys} body=$body")
+             try {
+                 reply = request("POST", "/v5/sessions/cloud/play", body, "play", "titleId=$titleId region=${gs.region} varian=${variant.label}", variant.headers)
+                 break
+             } catch (error: XcloudSessionException) {
+                 val code = error.httpCode
++                if (code == 400 && isNoEntitlementFailure(error.message)) {
++                    throw XcloudSessionException(describeNoEntitlement(error.message.orEmpty(), gs.offeringId, entitlement), code, error)
++                }
+                 if (code == null || code < 500) throw error
+                 attempts += "${variant.label}: HTTP $code"
+                 failure = error
+@@ -425,16 +493,18 @@ internal class XcloudSessionClient(
+             "[play] respons tidak berisi sessionId maupun sessionPath (titleId=$titleId) body: ${redactBody(reply.text)}",
+             reply.code,
+         )
+-        Log.i(TAG, "play ok ${describeSession(session)} state=${session.state.ifEmpty { "(belum ada)" }}")
++        logInfo("play ok ${describeSession(session)} state=${session.state.ifEmpty { "(belum ada)" }}")
+         return session
+     }
+ 
+     /**
+      * Polling GET .../state sekali per detik sampai state == "Provisioned" (lihat [isReadyForSdp]); hanya itu yang
+      * boleh lanjut ke /sdp. WaitingForResources, Provisioning, dan ReadyToConnect terus ditunggu. ReadyToConnect
+-     * memicu POST /connect bila [connectToken] menyediakan token; tanpa token, setelah [READY_TO_CONNECT_GRACE_MS]
+-     * dilempar diagnostik (tanpa menembak /sdp). Sesi ber-queueConfig mendapat batas tunggu minimal [QUEUE_TIMEOUT_MS].
+-     * [onState] dipanggil tiap state berubah. Mengembalikan "Provisioned".
++     * memicu POST /connect bila [connectToken] menyediakan token (diambil sekali, saat ReadyToConnect pertama); tanpa
++     * token, setelah [READY_TO_CONNECT_GRACE_MS] dilempar diagnostik (tanpa menembak /sdp). Sesi ber-queueConfig
++     * mendapat batas tunggu minimal [QUEUE_TIMEOUT_MS], dan begitu /connect sukses batasnya diperpanjang
++     * ([postConnectDeadline]) supaya server sempat pindah ke Provisioned. [onState] dipanggil tiap state berubah.
++     * Mengembalikan "Provisioned".
+      */
+     suspend fun awaitReady(
+         session: XcloudSession,
+@@ -442,9 +512,11 @@ internal class XcloudSessionClient(
+         onState: (String) -> Unit = {},
+     ): String {
+         val budgetMs = if (session.hasQueueConfig) maxOf(timeoutMs, QUEUE_TIMEOUT_MS) else timeoutMs
+-        val deadline = SystemClock.elapsedRealtime() + budgetMs
++        var deadline = SystemClock.elapsedRealtime() + budgetMs
+         var last = session.state
+         var connectSent = false
++        var connectTokenLoaded = false
++        var loadedToken: XcloudConnectToken? = null
+         var readyToConnectSince = 0L
+         while (true) {
+             // Gagal polling /state dilempar apa adanya; detail sesi hanya menambah konteks di pesan error.
+@@ -464,7 +536,11 @@ internal class XcloudSessionClient(
+             } else {
+                 readyToConnectSince = 0L
+             }
+-            val token = if (state == "ReadyToConnect") connectToken() else null
++            if (state == "ReadyToConnect" && !connectTokenLoaded) {
++                loadedToken = loadConnectToken()
++                connectTokenLoaded = true
++            }
++            val token = if (state == "ReadyToConnect") loadedToken else null
+             val errorCode = json.optJSONObject("errorDetails")?.stringOrNull("code")
+             val waitedMs = if (readyToConnectSince == 0L) 0L else now - readyToConnectSince
+             when (decideStateAction(state, errorCode, connectSent, token != null, waitedMs)) {
+@@ -474,21 +550,22 @@ internal class XcloudSessionClient(
+                 }
+                 StateAction.READY -> return state
+                 StateAction.SEND_CONNECT -> {
+-                    sendConnect(session, token ?: "")
++                    sendConnect(session, checkNotNull(token) { "SEND_CONNECT tanpa token" })
+                     connectSent = true
+-                    Log.i(TAG, "connect terkirim ${describeSession(session)}")
++                    deadline = postConnectDeadline(deadline, SystemClock.elapsedRealtime())
+                 }
+                 StateAction.NEEDS_CONNECT_TOKEN -> throw XcloudSessionException(
+                     "[state] sesi bertahan di ReadyToConnect ${waitedMs / 1000} detik. State ini menunggu POST " +
+-                        "${redactSessionPath(session.sessionPath)}/connect dengan {\"userToken\": ...}, tetapi token itu belum " +
+-                        "disediakan (XcloudAuth hanya menyimpan token live, user, XSTS, dan gsToken), jadi /sdp tidak ditembak. " +
++                        "${redactSessionPath(session.sessionPath)}/connect dengan {\"userToken\": ...}, tetapi token transfer tidak " +
++                        "tersedia (tidak ada refresh token login Microsoft yang tersimpan; login ulang dulu), jadi /sdp tidak ditembak. " +
+                         "${describeSession(session)} | /state: $summary",
+                 )
+                 StateAction.WAIT -> Unit
+             }
+             if (now > deadline) {
++                val connectNote = if (connectSent) " POST /connect sudah terkirim (tokenSource=${loadedToken?.source ?: "?"})." else ""
+                 throw XcloudSessionException(
+-                    "[state] server belum Provisioned dalam ${budgetMs / 1000} detik (state terakhir: ${last.ifEmpty { "kosong" }}) " +
++                    "[state] server belum Provisioned dalam ${budgetMs / 1000} detik (state terakhir: ${last.ifEmpty { "kosong" }}).$connectNote " +
+                         "${describeSession(session)} | /state: $summary",
+                 )
+             }
+@@ -496,10 +573,44 @@ internal class XcloudSessionClient(
+         }
+     }
+ 
+-    /** POST /connect dengan userToken. Token tidak pernah masuk log; hanya status HTTP dan body balasan server yang dicatat. */
+-    private suspend fun sendConnect(session: XcloudSession, userToken: String) {
+-        val body = JSONObject().put("userToken", userToken).toString()
+-        request("POST", "${session.sessionPath}/connect", body, "connect", describeSession(session))
++    /**
++     * Mengambil token /connect dari pemasok. Kegagalan tidak ditelan: dibungkus [XcloudSessionException] dengan pesan
++     * aslinya (tanpa httpCode, supaya kegagalan tukar token tidak dibaca sebagai gsToken ditolak lalu minta login ulang).
++     */
++    private suspend fun loadConnectToken(): XcloudConnectToken? = try {
++        connectToken()
++    } catch (error: IOException) {
++        throw XcloudSessionException("[connect] gagal menyiapkan userToken untuk POST /connect: ${error.message}", null, error)
++    }
++
++    /**
++     * POST {sessionPath}/connect dengan `{"userToken": ...}`. Non-2xx menjadi [XcloudSessionException] berisi kode HTTP, MS-CV,
++     * X-Err, sumber token, dan body asli yang disamarkan ([describeConnectFailure]). Nilai token tidak pernah masuk log
++     * maupun pesan error; yang dilog hanya kode HTTP, sesi (path tersamarkan), dan label sumber token.
++     */
++    internal suspend fun sendConnect(session: XcloudSession, token: XcloudConnectToken) {
++        val reply = try {
++            withContext(Dispatchers.IO) { execute("POST", "${session.sessionPath}/connect", connectRequestBody(token.value).toString()) }
++        } catch (error: XcloudSessionException) {
++            val message = "[connect] ${error.message} (${describeSession(session)} tokenSource=${token.source})"
++            logWarn(message)
++            throw XcloudSessionException(message, null, error)
++        }
++        if (reply.code !in 200..299) {
++            val message = describeConnectFailure(describeSession(session), token.source, token.value, reply.code, reply.xErr, reply.cv, reply.text)
++            logWarn(message)
++            throw XcloudSessionException(message)
++        }
++        logInfo("connect terkirim HTTP ${reply.code} ${describeSession(session)} tokenSource=${token.source}")
++    }
++
++    // Log tidak boleh menggagalkan alur (di tes JVM, android.util.Log melempar "not mocked").
++    private fun logInfo(message: String) {
++        runCatching { Log.i(TAG, message) }
++    }
++
++    private fun logWarn(message: String) {
++        runCatching { Log.w(TAG, message) }
+     }
+ 
+     /** Offer -> answer -> pertukaran ICE sampai [XcloudPeer.iceConnected] atau waktu habis. */
+@@ -663,7 +774,7 @@ internal class XcloudSessionClient(
+         val reply = withContext(Dispatchers.IO) { execute(method, path, body, headers) }
+         if (reply.code !in 200..299) {
+             val message = describeHttpFailure(step, reply.code, detail, reply.xErr, reply.cv, reply.text)
+-            Log.w(TAG, message)
++            logWarn(message)
+             throw XcloudSessionException(message, reply.code)
+         }
+         return reply
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudConnectTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudConnectTest.kt
+new file mode 100644
+index 0000000..710202f
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudConnectTest.kt
+@@ -0,0 +1,278 @@
++package com.opencloudgaming.opennow
++
++import java.io.IOException
++import kotlinx.coroutines.runBlocking
++import okhttp3.Interceptor
++import okhttp3.MediaType.Companion.toMediaType
++import okhttp3.OkHttpClient
++import okhttp3.Protocol
++import okhttp3.Request
++import okhttp3.Response
++import okhttp3.ResponseBody.Companion.toResponseBody
++import okio.Buffer
++import org.json.JSONObject
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Test
++
++class XcloudConnectTest {
++    private val session = XcloudSession("sess-1", "/v5/sessions/cloud/sess-1", "ReadyToConnect", hasQueueConfig = true)
++
++    // Token tiruan: memuat karakter base64 (+ / =) yang di-escape JSON, dan pendek supaya penyamaran token panjang tidak menolong.
++    private val secret = "EwB+abc/def=SECRET"
++
++    private val gs = XcloudGsSession("gs-token-value", "https://jpe.example.invalid", "JapanEast", 0L)
++
++    private class Recorded(val request: Request, val body: String)
++
++    private fun clientReplying(
++        code: Int,
++        body: String,
++        headers: Map<String, String> = emptyMap(),
++        seen: MutableList<Recorded> = mutableListOf(),
++    ): OkHttpClient = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
++        val request = chain.request()
++        val sent = request.body?.let { Buffer().also { buffer -> it.writeTo(buffer) }.readUtf8() }.orEmpty()
++        seen += Recorded(request, sent)
++        val builder = Response.Builder()
++            .request(request)
++            .protocol(Protocol.HTTP_1_1)
++            .code(code)
++            .message("test")
++            .body(body.toResponseBody("application/json".toMediaType()))
++        headers.forEach { (name, value) -> builder.header(name, value) }
++        builder.build()
++    }).build()
++
++    private fun clientFailing(): OkHttpClient =
++        OkHttpClient.Builder().addInterceptor(Interceptor { throw IOException("jaringan putus") }).build()
++
++    private fun token() = XcloudConnectToken(secret, XcloudAuth.SOURCE_TRANSFER_REFRESH)
++
++    // ---------------------------------------------------------------- POST /connect
++
++    @Test
++    fun connectBodyCarriesOnlyTheUserToken() {
++        val body = connectRequestBody(secret)
++        assertEquals(setOf("userToken"), body.keys().asSequence().toSet())
++        assertEquals(secret, body.getString("userToken"))
++    }
++
++    @Test
++    fun sendConnectPostsUserTokenToTheSessionConnectPath() {
++        val seen = mutableListOf<Recorded>()
++        val client = XcloudSessionClient(gs, clientReplying(200, "{}", seen = seen))
++        runBlocking { client.sendConnect(session, token()) }
++        assertEquals(1, seen.size)
++        val sent = seen.single()
++        assertEquals("POST", sent.request.method)
++        assertEquals("https://jpe.example.invalid/v5/sessions/cloud/sess-1/connect", sent.request.url.toString())
++        assertEquals(secret, JSONObject(sent.body).getString("userToken"))
++        assertEquals("Bearer gs-token-value", sent.request.header("Authorization"))
++        assertNotNull(sent.request.header(DEVICE_INFO_HEADER))
++    }
++
++    @Test
++    fun sendConnectAcceptsAnyTwoHundredStatus() {
++        for (code in listOf(200, 202, 204)) {
++            val client = XcloudSessionClient(gs, clientReplying(code, ""))
++            runBlocking { client.sendConnect(session, token()) }
++        }
++    }
++
++    @Test
++    fun failedConnectReportsStatusHeadersTokenSourceAndRedactedBodyButNeverTheToken() {
++        val serverBody = """{"code":"InvalidToken","message":"bad userToken $secret","echo":"${JSONObject.quote(secret).trim('"')}"}"""
++        val client = XcloudSessionClient(
++            gs,
++            clientReplying(403, serverBody, mapOf("X-Err" to "2148916233", "MS-CV" to "cv.test.0")),
++        )
++        val error = try {
++            runBlocking { client.sendConnect(session, token()) }
++            fail("403 dari /connect harus dilempar, bukan ditelan")
++            return
++        } catch (error: XcloudSessionException) {
++            error
++        }
++        val message = error.message.orEmpty()
++        assertTrue(message, message.contains("[connect]"))
++        assertTrue(message, message.contains("HTTP 403"))
++        assertTrue(message, message.contains("X-Err: 2148916233"))
++        assertTrue(message, message.contains("MS-CV: cv.test.0"))
++        assertTrue(message, message.contains("tokenSource=${XcloudAuth.SOURCE_TRANSFER_REFRESH}"))
++        assertTrue(message, message.contains("InvalidToken"))
++        assertTrue(message, message.contains("<token>"))
++        assertFalse(message, message.contains(secret))
++        assertFalse(message, message.contains("SECRET"))
++        assertFalse(message, message.contains("gs-token-value"))
++        // Yang ditolak adalah userToken, jadi tidak boleh ada petunjuk "gsToken ditolak" yang menyesatkan.
++        assertFalse(message, message.contains("gsToken ditolak"))
++        // Kode HTTP sengaja tidak dibawa supaya UI tidak membacanya sebagai gsToken kedaluwarsa lalu minta login ulang.
++        assertNull(error.httpCode)
++    }
++
++    @Test
++    fun serverErrorFromConnectIsReportedToo() {
++        val client = XcloudSessionClient(gs, clientReplying(500, """{"code":"InternalError"}""", mapOf("MS-CV" to "cv.5xx")))
++        val message = try {
++            runBlocking { client.sendConnect(session, token()) }
++            fail("500 dari /connect harus dilempar")
++            return
++        } catch (error: XcloudSessionException) {
++            error.message.orEmpty()
++        }
++        assertTrue(message, message.contains("HTTP 500"))
++        assertTrue(message, message.contains("MS-CV: cv.5xx"))
++        assertTrue(message, message.contains("InternalError"))
++        assertFalse(message, message.contains(secret))
++    }
++
++    @Test
++    fun networkFailureOnConnectNamesTheStepAndKeepsTheTokenOut() {
++        val client = XcloudSessionClient(gs, clientFailing())
++        val message = try {
++            runBlocking { client.sendConnect(session, token()) }
++            fail("kegagalan jaringan harus dilempar")
++            return
++        } catch (error: XcloudSessionException) {
++            error.message.orEmpty()
++        }
++        assertTrue(message, message.contains("[connect]"))
++        assertTrue(message, message.contains("jaringan putus"))
++        assertTrue(message, message.contains("tokenSource="))
++        assertFalse(message, message.contains(secret))
++    }
++
++    @Test
++    fun describeConnectFailureHidesTheTokenEvenWhenItIsShort() {
++        val message = describeConnectFailure("sesi=x", "sumber", "abc123", 400, null, null, """{"detail":"userToken abc123 ditolak"}""")
++        assertFalse(message, message.contains("abc123"))
++        assertTrue(message, message.contains("<token>"))
++        assertTrue(message, message.contains("HTTP 400"))
++    }
++
++    @Test
++    fun connectTokenToStringNeverShowsTheValue() {
++        val text = token().toString()
++        assertFalse(text, text.contains(secret))
++        assertTrue(text, text.contains(XcloudAuth.SOURCE_TRANSFER_REFRESH))
++    }
++
++    @Test
++    fun connectDeadlineIsExtendedAfterConnectButNeverShortened() {
++        assertEquals(1_000L + POST_CONNECT_TIMEOUT_MS, postConnectDeadline(1_500L, 1_000L))
++        val far = 10 * POST_CONNECT_TIMEOUT_MS
++        assertEquals(far, postConnectDeadline(far, 1_000L))
++    }
++
++    // ---------------------------------------------------------------- token transfer
++
++    @Test
++    fun transferTokenFormUsesTheRefreshTokenWithTheTransferScope() {
++        val form = XcloudAuth.transferTokenForm("refresh-value")
++        assertEquals("refresh_token", form["grant_type"])
++        assertEquals("refresh-value", form["refresh_token"])
++        assertEquals(XcloudAuth.CLIENT_ID, form["client_id"])
++        assertEquals(XcloudAuth.REDIRECT_URI, form["redirect_uri"])
++        assertEquals("service::http://Passport.NET/purpose::PURPOSE_XBOX_CLOUD_CONSOLE_TRANSFER_TOKEN", form["scope"])
++        // Bukan scope login biasa: token itu hanya untuk user.auth.xboxlive.com.
++        assertFalse(form["scope"] == XcloudAuth.SCOPE)
++    }
++
++    // ---------------------------------------------------------------- offering dan NoEntitlement
++
++    @Test
++    fun gssvLoginHostFollowsTheOffering() {
++        assertEquals("https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user", XcloudAuth.gsLoginUrl(XcloudAuth.OFFERING_PAID))
++        assertEquals("https://xgpuwebf2p.gssv-play-prod.xboxlive.com/v2/login/user", XcloudAuth.gsLoginUrl(XcloudAuth.OFFERING_F2P))
++    }
++
++    @Test
++    fun gsSessionDefaultsToThePaidOffering() {
++        assertEquals(XcloudAuth.OFFERING_PAID, gs.offeringId)
++        assertEquals(XcloudAuth.OFFERING_F2P, gs.copy(offeringId = XcloudAuth.OFFERING_F2P).offeringId)
++    }
++
++    @Test
++    fun f2pLoginIsTriedOnlyWhenTheGssvLoginIsRejectedWithA4xx() {
++        for (code in listOf(400, 401, 403, 404)) assertTrue(shouldTryF2pLogin("gssv-login", code))
++        for (code in listOf(null, 200, 500, 503)) assertFalse(shouldTryF2pLogin("gssv-login", code))
++        assertFalse(shouldTryF2pLogin("xsts", 401))
++        assertFalse(shouldTryF2pLogin("user-token", 403))
++    }
++
++    private val noEntitlementBody =
++        """{"code":"NoEntitlement","statusCode":400,"message":"User is not allowed to play title FORTNITE. Auth Status Code: NoEntitlement"}"""
++
++    @Test
++    fun noEntitlementMessageCarriesOfferingEntitlementAndTheOriginalServerError() {
++        val original = describeHttpFailure("play", 400, "titleId=FORTNITE region=JapanEast varian=kosong", null, "cv.1", noEntitlementBody)
++        val message = describeNoEntitlement(original, XcloudAuth.OFFERING_PAID, "hasEntitlement=false isFreeInStore=true maxSessionLengthInSeconds=14400")
++        assertTrue(message, message.contains("offeringId=xgpuweb"))
++        assertTrue(message, message.contains("hasEntitlement=false isFreeInStore=true maxSessionLengthInSeconds=14400"))
++        assertTrue(message, message.contains("HTTP 400"))
++        assertTrue(message, message.contains("MS-CV: cv.1"))
++        assertTrue(message, message.contains("NoEntitlement"))
++        assertTrue(message, isNoEntitlementFailure(message))
++    }
++
++    @Test
++    fun noEntitlementMessageSaysUnknownWhenTheTitleHadNoDetails() {
++        val message = describeNoEntitlement("[play] HTTP 400 body: x", XcloudAuth.OFFERING_F2P, "")
++        assertTrue(message, message.contains("offeringId=xgpuwebf2p"))
++        assertTrue(message, message.contains("hasEntitlement=? isFreeInStore=? maxSessionLengthInSeconds=?"))
++    }
++
++    @Test
++    fun startPlayTurnsNoEntitlementIntoAnOfferingAwareErrorWithoutTheRetryVariants() {
++        val seen = mutableListOf<Recorded>()
++        val client = XcloudSessionClient(gs, clientReplying(400, noEntitlementBody, seen = seen))
++        val error = try {
++            runBlocking { client.startPlay("1717113201", entitlement = "hasEntitlement=false isFreeInStore=true maxSessionLengthInSeconds=?") }
++            fail("NoEntitlement harus dilempar")
++            return
++        } catch (error: XcloudSessionException) {
++            error
++        }
++        val message = error.message.orEmpty()
++        assertEquals(400, error.httpCode)
++        assertTrue(message, message.contains("offeringId=xgpuweb"))
++        assertTrue(message, message.contains("hasEntitlement=false isFreeInStore=true"))
++        assertTrue(message, message.contains("NoEntitlement"))
++        assertFalse(message, message.contains("gs-token-value"))
++        // 4xx tidak memicu varian ulang khusus 5xx: cukup satu request.
++        assertEquals(1, seen.size)
++        assertTrue(shouldRetryWithF2p(message, XcloudAuth.OFFERING_PAID))
++    }
++
++    @Test
++    fun f2pRetryHappensOnlyForNoEntitlementAndOnlyFromThePaidOffering() {
++        assertTrue(shouldRetryWithF2p("[play] HTTP 400 body: {\"code\":\"NoEntitlement\"}", XcloudAuth.OFFERING_PAID))
++        assertFalse(shouldRetryWithF2p("[play] HTTP 400 body: {\"code\":\"NoEntitlement\"}", XcloudAuth.OFFERING_F2P))
++        assertFalse(shouldRetryWithF2p("[play] HTTP 500 body: {\"code\":\"InternalError\"}", XcloudAuth.OFFERING_PAID))
++        assertFalse(shouldRetryWithF2p(null, XcloudAuth.OFFERING_PAID))
++    }
++
++    @Test
++    fun titleLookupKeepsTheEntitlementSummaryOnTheTitle() {
++        val json = """{"results":[{"titleId":"1717113201","details":{"productId":"BT5P2X999VH2","hasEntitlement":false,"isFreeInStore":true,"maxSessionLengthInSeconds":14400}}]}"""
++        val lookup = XcloudTitles.lookup(json, "BT5P2X999VH2")
++        val title = lookup.match
++        assertNotNull(title)
++        assertEquals("1717113201", title!!.titleId)
++        assertEquals("hasEntitlement=false isFreeInStore=true maxSessionLengthInSeconds=14400", title.entitlement)
++        assertEquals(lookup.entitlement, title.entitlement)
++    }
++
++    @Test
++    fun existingGsTokenHintIsUnchangedForOtherSteps() {
++        assertEquals(
++            "[state] HTTP 401 (gsToken ditolak, mungkin kedaluwarsa) body: (kosong)",
++            describeHttpFailure("state", 401, null, null, null, ""),
++        )
++    }
++}
