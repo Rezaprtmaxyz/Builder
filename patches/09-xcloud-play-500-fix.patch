@@ -1,0 +1,332 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 8005b47d..928cf487 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -264,6 +264,7 @@ dependencies {
+     debugImplementation("androidx.compose.ui:ui-test-manifest")
+ 
+     testImplementation("junit:junit:4.13.2")
++    testImplementation("org.json:json:20240303") // org.json asli untuk tes JVM; stub Android melempar "not mocked"
+     androidTestImplementation("androidx.test.ext:junit:1.3.0")
+     androidTestImplementation("androidx.test:runner:1.7.0")
+     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index be159ac7..4588861c 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -601,9 +601,9 @@ private class XcloudNativeSession(private val context: Context) {
+         val gs = XcloudAuth.ensureGsSession(context)
+         val sessionClient = XcloudSessionClient(gs)
+         onStatus("Mencari game di ${gs.region}...")
+-        val titleId = sessionClient.resolveTitleId(productId) ?: productId
++        val title = sessionClient.resolveTitleId(productId)
+         onStatus("Membuat sesi stream...")
+-        val created = sessionClient.startPlay(titleId)
++        val created = sessionClient.startPlay(title.titleId)
+         client = sessionClient
+         session = created
+         sessionClient.awaitReady(created) { state -> onStatus(statusText(state)) }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index 5db1803d..32035a02 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -2,6 +2,7 @@ package com.opencloudgaming.opennow
+ 
+ import android.content.Context
+ import android.os.SystemClock
++import android.util.Log
+ import java.io.IOException
+ import java.nio.ByteBuffer
+ import java.util.concurrent.atomic.AtomicInteger
+@@ -44,6 +45,95 @@ internal class XcloudSessionException(
+ 
+ internal data class XcloudSession(val sessionId: String, val sessionPath: String, val state: String)
+ 
++/** Hasil pemetaan productId katalog ke titleId sesi; [via] menjelaskan field mana yang cocok (untuk log dan pesan error). */
++internal data class XcloudTitle(val titleId: String, val via: String)
++
++/**
++ * Menyamarkan deretan karakter panjang yang mirip token, memadatkan spasi, dan membatasi panjang. Sama dengan
++ * redact() di XcloudAuth, tetapi batasnya lebih longgar supaya alasan error server tidak terpotong.
++ */
++internal fun redactBody(text: String, limit: Int = 500): String =
++    text.replace(Regex("[A-Za-z0-9+/=_.\\-]{40,}"), "<token>").replace(Regex("\\s+"), " ").trim().take(limit)
++
++/** Pesan error langkah HTTP xCloud: kode, konteks (titleId/region), header diagnostik, dan isi body asli yang disamarkan. */
++internal fun describeHttpFailure(step: String, code: Int, detail: String?, xErr: String?, cv: String?, body: String): String {
++    val hint = if (code == 401 || code == 403) " (gsToken ditolak, mungkin kedaluwarsa)" else ""
++    val text = redactBody(body)
++    return buildString {
++        append("[$step] HTTP $code$hint")
++        if (!detail.isNullOrBlank()) append(" ($detail)")
++        if (!xErr.isNullOrBlank()) append(" X-Err: ").append(xErr.trim())
++        if (!cv.isNullOrBlank()) append(" MS-CV: ").append(cv.trim())
++        append(if (text.isEmpty()) " body: (kosong)" else " body: $text")
++    }
++}
++
++/** Pencocokan productId ke titleId dari respons GET /v2/titles. Murni JSON, tanpa jaringan, supaya bisa dites. */
++internal object XcloudTitles {
++    private val PRODUCT_ID = Regex("^[0-9A-Za-z]{12}$")
++
++    /** Product id katalog Microsoft: 12 karakter alfanumerik yang memuat huruf (mis. BT5P2X999VH2). */
++    fun looksLikeProductId(value: String): Boolean = PRODUCT_ID.matches(value) && value.any { it.isLetter() }
++
++    /** Title id xCloud berupa angka desimal; kalau masukan sudah begitu, tidak perlu dipetakan lagi. */
++    fun isNumericTitleId(value: String): Boolean = value.isNotEmpty() && value.all { it in '0'..'9' }
++
++    class Lookup(val match: XcloudTitle?, val total: Int, val shape: String)
++
++    fun lookup(json: String, productId: String): Lookup {
++        val root: Any = runCatching { org.json.JSONTokener(json).nextValue() }.getOrNull() ?: return Lookup(null, 0, "respons bukan JSON")
++        val items: JSONArray = when (root) {
++            is JSONArray -> root
++            is JSONObject -> root.optJSONArray("results") ?: root.optJSONArray("titles") ?: root.optJSONArray("items")
++            else -> null
++        } ?: return Lookup(null, 0, "tidak ada array results/titles di respons")
++        val wanted = productId.trim()
++        val titleIds = LinkedHashSet<String>()
++        var via = ""
++        for (index in 0 until items.length()) {
++            val item = items.optJSONObject(index) ?: continue
++            val details = item.optJSONObject("details")
++            val products = buildList {
++                details?.idOrNull("productId")?.let(::add)
++                item.idOrNull("productId")?.let(::add)
++                details?.idOrNull("xboxProductId")?.let(::add)
++                addAll(details.idList("productIds"))
++                addAll(item.idList("productIds"))
++            }
++            val title = item.idOrNull("titleId") ?: details?.idOrNull("titleId")
++                ?: details?.idOrNull("xboxTitleId") ?: item.idOrNull("xboxTitleId")
++            if (title != null && (products.any { it.equals(wanted, ignoreCase = true) } || title == wanted)) {
++                if (titleIds.isEmpty()) via = if (title == wanted) "titleId sama" else "productId cocok"
++                titleIds += title
++            }
++        }
++        val first = titleIds.firstOrNull()
++            ?: return Lookup(null, items.length(), describeShape(items))
++        val note = if (titleIds.size > 1) "$via, ${titleIds.size} kandidat: ${titleIds.joinToString()}" else via
++        return Lookup(XcloudTitle(first, note), items.length(), "")
++    }
++
++    /** Bentuk item pertama, supaya struktur /v2/titles yang tak terduga langsung kelihatan di pesan error. */
++    private fun describeShape(items: JSONArray): String {
++        val first = items.optJSONObject(0) ?: return "daftar kosong"
++        val keys = first.keys().asSequence().toList()
++        val detailKeys = first.optJSONObject("details")?.keys()?.asSequence()?.toList().orEmpty()
++        return "contoh item: keys=$keys details=$detailKeys".take(260)
++    }
++
++    private fun JSONObject.idOrNull(name: String): String? {
++        if (isNull(name)) return null
++        val value = opt(name)
++        if (value is JSONObject || value is JSONArray) return null
++        return value.toString().trim().takeIf { it.isNotEmpty() }
++    }
++
++    private fun JSONObject?.idList(name: String): List<String> {
++        val array = this?.optJSONArray(name) ?: return emptyList()
++        return (0 until array.length()).mapNotNull { array.opt(it)?.takeIf { v -> v !is JSONObject && v !is JSONArray }?.toString()?.trim()?.takeIf { v -> v.isNotEmpty() } }
++    }
++}
++
+ internal data class XcloudIceCandidate(val candidate: String, val sdpMid: String?, val sdpMLineIndex: Int)
+ 
+ /**
+@@ -76,7 +166,7 @@ internal class XcloudSessionClient(
+     private val gs: XcloudGsSession,
+     private val http: OkHttpClient = XcloudAuth.http,
+ ) {
+-    private class Reply(val code: Int, val text: String) {
++    private class Reply(val code: Int, val text: String, val xErr: String? = null, val cv: String? = null) {
+         fun json(step: String): JSONObject = try {
+             JSONObject(text)
+         } catch (error: org.json.JSONException) {
+@@ -84,8 +174,12 @@ internal class XcloudSessionClient(
+         }
+     }
+ 
+-    /** Membuat sesi streaming untuk [titleId] (id numerik judul, bukan product id katalog). */
+-    suspend fun startPlay(titleId: String, locale: String = "en-US"): XcloudSession {
++    /**
++     * Body POST /v5/sessions/cloud/play. Bentuknya sama dengan klien web xbox.com/play dan klien komunitas
++     * (xbox-xcloud-player, Greenlight): clientSessionId/systemUpdateGroup/serverId kosong supaya server yang memilih,
++     * fallbackRegionNames kosong, dan tidak ada field market (market hanya dipakai katalog, bukan sesi).
++     */
++    internal fun playBody(titleId: String, locale: String = "en-US"): JSONObject {
+         val offsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+         val settings = JSONObject()
+             .put("nanoVersion", "V3;WebrtcTransport.dll")
+@@ -103,10 +197,23 @@ internal class XcloudSessionClient(
+             .put("settings", settings)
+             .put("serverId", "")
+             .put("fallbackRegionNames", JSONArray())
+-        val reply = request("POST", "/v5/sessions/cloud/play", body.toString(), "play")
++        return body
++    }
++
++    /** Membuat sesi streaming untuk [titleId] (id numerik judul, bukan product id katalog). */
++    suspend fun startPlay(titleId: String, locale: String = "en-US"): XcloudSession {
++        if (titleId.isBlank()) {
++            throw XcloudSessionException("[play] titleId kosong: judul belum berhasil dipetakan dari productId")
++        }
++        if (XcloudTitles.looksLikeProductId(titleId)) {
++            throw XcloudSessionException("[play] \"$titleId\" masih productId katalog, bukan titleId. Pemetaan /v2/titles belum berhasil, sesi tidak dikirim.")
++        }
++        Log.i(TAG, "play titleId=$titleId region=${gs.region} base=${gs.baseUri}")
++        val body = playBody(titleId, locale)
++        val reply = request("POST", "/v5/sessions/cloud/play", body.toString(), "play", "titleId=$titleId region=${gs.region}")
+         val json = reply.json("play")
+         val id = json.stringOrNull("sessionId")
+-            ?: throw XcloudSessionException("[play] respons tidak berisi sessionId", reply.code)
++            ?: throw XcloudSessionException("[play] respons tidak berisi sessionId (titleId=$titleId) body: ${redactBody(reply.text)}", reply.code)
+         val path = json.stringOrNull("sessionPath") ?: "/v5/sessions/cloud/$id"
+         return XcloudSession(id, if (path.startsWith("/")) path else "/$path", json.stringOrNull("state").orEmpty())
+     }
+@@ -167,20 +274,23 @@ internal class XcloudSessionClient(
+     }
+ 
+     /**
+-     * Katalog Game Pass memakai product id (mis. 9NBLGGH...), sedangkan sesi play memakai title id. GET /v2/titles
+-     * di region ini memetakan keduanya. Null bila judulnya tidak ada di daftar region atau daftarnya tidak terbaca;
+-     * pemanggil boleh mencoba [productId] apa adanya.
++     * Katalog Game Pass memakai product id (mis. BT5P2X999VH2), sedangkan sesi play memakai title id. GET /v2/titles
++     * di region ini memetakan keduanya. Tidak ada fallback diam-diam ke [productId]: kalau daftar tidak terbaca atau
++     * judulnya tidak ada, dilempar [XcloudSessionException] dengan alasan, jumlah judul, dan bentuk respons.
+      */
+-    suspend fun resolveTitleId(productId: String): String? {
+-        val reply = withContext(Dispatchers.IO) { execute("GET", "/v2/titles", null) }
+-        if (reply.code !in 200..299) return null
+-        val results = runCatching { JSONObject(reply.text).optJSONArray("results") }.getOrNull() ?: return null
+-        for (index in 0 until results.length()) {
+-            val item = results.optJSONObject(index) ?: continue
+-            val product = item.optJSONObject("details")?.stringOrNull("productId")
+-            if (product.equals(productId, ignoreCase = true)) return item.stringOrNull("titleId")
+-        }
+-        return null
++    suspend fun resolveTitleId(productId: String): XcloudTitle {
++        val wanted = productId.trim()
++        if (wanted.isEmpty()) throw XcloudSessionException("[titles] productId kosong")
++        if (XcloudTitles.isNumericTitleId(wanted)) return XcloudTitle(wanted, "sudah titleId numerik")
++        val reply = request("GET", "/v2/titles", null, "titles", "region=${gs.region} productId=$wanted")
++        val lookup = XcloudTitles.lookup(reply.text, wanted)
++        val match = lookup.match ?: throw XcloudSessionException(
++            "[titles] productId $wanted tidak ada di daftar ${gs.region} (${lookup.total} judul). " +
++                "Game ini mungkin belum tersedia di region ini, atau struktur respons berbeda. ${lookup.shape}".trim(),
++            reply.code,
++        )
++        Log.i(TAG, "titles $wanted -> ${match.titleId} (${match.via}) dari ${lookup.total} judul")
++        return match
+     }
+ 
+     /** Menjaga sesi tetap hidup; klien web mengirimnya tiap 30 detik. Galat jaringan diabaikan, polling berikutnya mencoba lagi. */
+@@ -271,11 +381,12 @@ internal class XcloudSessionClient(
+     private fun versionRange(min: Int, max: Int) = JSONObject().put("minVersion", min).put("maxVersion", max)
+ 
+     /** Seperti [execute] di IO dispatcher, tetapi status non-2xx menjadi [XcloudSessionException]. */
+-    private suspend fun request(method: String, path: String, body: String?, step: String): Reply {
++    private suspend fun request(method: String, path: String, body: String?, step: String, detail: String? = null): Reply {
+         val reply = withContext(Dispatchers.IO) { execute(method, path, body) }
+         if (reply.code !in 200..299) {
+-            val hint = if (reply.code == 401 || reply.code == 403) " (gsToken ditolak, mungkin kedaluwarsa)" else ""
+-            throw XcloudSessionException("[$step] HTTP ${reply.code}$hint", reply.code)
++            val message = describeHttpFailure(step, reply.code, detail, reply.xErr, reply.cv, reply.text)
++            Log.w(TAG, message)
++            throw XcloudSessionException(message, reply.code)
+         }
+         return reply
+     }
+@@ -292,13 +403,16 @@ internal class XcloudSessionClient(
+             else -> builder.method(method, (body ?: "").toRequestBody(JSON_MEDIA))
+         }.build()
+         return try {
+-            http.newCall(httpRequest).execute().use { response -> Reply(response.code, response.body.string()) }
++            http.newCall(httpRequest).execute().use { response ->
++                Reply(response.code, response.body.string(), response.header("X-Err"), response.header("MS-CV"))
++            }
+         } catch (error: IOException) {
+             throw XcloudSessionException("koneksi ke ${gs.region} gagal: ${error.message}", null, error)
+         }
+     }
+ 
+     private companion object {
++        const val TAG = "XcloudSession"
+         val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+         val READY_STATES = setOf("Provisioned", "ReadyToConnect")
+         val FAILED_STATES = setOf("Failed", "Cancelled", "Error", "Closed", "Expired")
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudTitlesTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudTitlesTest.kt
+new file mode 100644
+index 00000000..6cfea135
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudTitlesTest.kt
+@@ -0,0 +1,69 @@
++package com.opencloudgaming.opennow
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class XcloudTitlesTest {
++    private val fortnite = "BT5P2X999VH2"
++
++    @Test
++    fun matchesProductIdInsideDetailsIgnoringCase() {
++        val json = """{"results":[{"titleId":"1","details":{"productId":"9NBLGGH4R315"}},{"titleId":"1717113201","details":{"productId":"$fortnite"}}]}"""
++        assertEquals("1717113201", XcloudTitles.lookup(json, fortnite.lowercase()).match?.titleId)
++    }
++
++    @Test
++    fun acceptsNumericTitleIdAndTopLevelProductId() {
++        val json = """{"results":[{"titleId":1717113201,"productId":"$fortnite"}]}"""
++        assertEquals("1717113201", XcloudTitles.lookup(json, fortnite).match?.titleId)
++    }
++
++    @Test
++    fun acceptsRootArrayProductIdsAndXboxTitleId() {
++        val array = """[{"titleId":"555","details":{"productIds":["AAAAAAAAAAAA","$fortnite"]}}]"""
++        assertEquals("555", XcloudTitles.lookup(array, fortnite).match?.titleId)
++        val xbox = """{"results":[{"details":{"productId":"$fortnite","xboxTitleId":"777"}}]}"""
++        assertEquals("777", XcloudTitles.lookup(xbox, fortnite).match?.titleId)
++    }
++
++    @Test
++    fun duplicateProductIdKeepsFirstAndReportsCandidates() {
++        val json = """{"results":[{"titleId":"1","details":{"productId":"$fortnite"}},{"titleId":"2","details":{"productId":"$fortnite"}}]}"""
++        val match = XcloudTitles.lookup(json, fortnite).match
++        assertNotNull(match)
++        assertEquals("1", match!!.titleId)
++        assertTrue(match.via.contains("2 kandidat"))
++    }
++
++    @Test
++    fun missingMappingExplainsTheResponseShape() {
++        val json = """{"results":[{"titleId":"1","details":{"productId":"9NBLGGH4R315"}}]}"""
++        val lookup = XcloudTitles.lookup(json, fortnite)
++        assertNull(lookup.match)
++        assertEquals(1, lookup.total)
++        assertTrue(lookup.shape.contains("details"))
++        assertNull(XcloudTitles.lookup("<html>500</html>", fortnite).match)
++    }
++
++    @Test
++    fun distinguishesProductIdFromTitleId() {
++        assertTrue(XcloudTitles.looksLikeProductId(fortnite))
++        assertFalse(XcloudTitles.looksLikeProductId("1717113201"))
++        assertTrue(XcloudTitles.isNumericTitleId("1717113201"))
++        assertFalse(XcloudTitles.isNumericTitleId(fortnite))
++    }
++
++    @Test
++    fun httpFailureMessageCarriesTitleIdAndRedactedBody() {
++        val message = describeHttpFailure("play", 500, "titleId=1717113201 region=JapanEast", "123", "cv.1", """{"error":"TitleNotAvailable","t":"${"A".repeat(60)}"}""")
++        assertTrue(message.startsWith("[play] HTTP 500 (titleId=1717113201 region=JapanEast) X-Err: 123 MS-CV: cv.1 body: "))
++        assertTrue(message.contains("TitleNotAvailable"))
++        assertTrue(message.contains("<token>"))
++        assertFalse(message.contains("AAAA"))
++        assertEquals("[state] HTTP 401 (gsToken ditolak, mungkin kedaluwarsa) body: (kosong)", describeHttpFailure("state", 401, null, null, null, ""))
++    }
++}
