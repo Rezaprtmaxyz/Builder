@@ -1,0 +1,289 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index cf42e74..7dab388 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -43,17 +43,77 @@ internal class XcloudSessionException(
+     cause: Throwable? = null,
+ ) : IOException(message, cause)
+ 
+-internal data class XcloudSession(val sessionId: String, val sessionPath: String, val state: String)
++/**
++ * Sesi hasil POST /play. [sessionPath] selalu berawalan "/" dan jadi dasar semua langkah berikutnya (state, sdp, ice,
++ * keepalive, stop). [hasQueueConfig] hanya mencatat bahwa respons /play membawa queueConfig (antrean), isinya tidak disimpan.
++ */
++internal data class XcloudSession(
++    val sessionId: String,
++    val sessionPath: String,
++    val state: String,
++    val hasQueueConfig: Boolean = false,
++)
+ 
+ /** Hasil pemetaan productId katalog ke titleId sesi; [via] menjelaskan field mana yang cocok (untuk log dan pesan error). */
+ internal data class XcloudTitle(val titleId: String, val via: String)
+ 
++/** Segmen path sesi yang aman ditampilkan; segmen lain (id sesi) disamarkan jadi `<id>`. */
++private val SESSION_PATH_WORDS = setOf("sessions", "cloud", "home", "play", "state", "sdp", "ice", "keepalive", "connect", "configuration", "titles")
++private val SESSION_PATH_VERSION = Regex("v\\d+")
++private val SESSION_PATH_IN_TEXT = Regex("(?<![A-Za-z0-9])/?v\\d+/sessions/[A-Za-z0-9/_.~%:\\-]*")
++
++/**
++ * Menyamarkan segmen id di path sesi tetapi menyisakan awalannya, mis. `/v5/sessions/cloud/<id>/state`, supaya
++ * struktur path tetap kelihatan di log dan pesan error. Awalan `/` ikut apa adanya.
++ */
++internal fun redactSessionPath(path: String): String = path.split('/').joinToString("/") { segment ->
++    if (segment.isEmpty() || segment.lowercase() in SESSION_PATH_WORDS || SESSION_PATH_VERSION.matches(segment)) segment else "<id>"
++}
++
+ /**
+  * Menyamarkan deretan karakter panjang yang mirip token, memadatkan spasi, dan membatasi panjang. Sama dengan
+- * redact() di XcloudAuth, tetapi batasnya lebih longgar supaya alasan error server tidak terpotong.
++ * redact() di XcloudAuth, tetapi batasnya lebih longgar supaya alasan error server tidak terpotong. Path sesi
++ * (`/v5/sessions/...`) diproses dulu lewat [redactSessionPath]; tanpa itu regex token ikut menutup seluruh path
++ * karena `/` termasuk karakter yang dicocokkan.
+  */
+ internal fun redactBody(text: String, limit: Int = 500): String =
+-    text.replace(Regex("[A-Za-z0-9+/=_.\\-]{40,}"), "<token>").replace(Regex("\\s+"), " ").trim().take(limit)
++    text.replace(SESSION_PATH_IN_TEXT) { redactSessionPath(it.value) }
++        .replace(Regex("[A-Za-z0-9+/=_.\\-]{40,}"), "<token>")
++        .replace(Regex("\\s+"), " ")
++        .trim()
++        .take(limit)
++
++/** Merapikan sessionPath dari server: buang skema/host, query, dan fragment, lalu pastikan berawalan `/`. */
++internal fun normalizeSessionPath(raw: String): String {
++    var path = raw.trim()
++    if (path.contains("://")) path = "/" + path.substringAfter("://").substringAfter('/', "")
++    path = path.substringBefore('?').substringBefore('#')
++    return if (path.startsWith("/")) path else "/$path"
++}
++
++/** Id sesi = segmen terakhir path, mis. `/v5/sessions/cloud/abc-123` -> `abc-123`. */
++internal fun sessionIdFromPath(path: String): String = path.trimEnd('/').substringAfterLast('/')
++
++/**
++ * Membaca respons POST /play. Server bisa membalas `{"sessionId":...,"sessionPath":...,"state":...}` atau hanya
++ * `{"sessionPath":...,"queueConfig":...}`. sessionPath dipakai dulu; sessionId kosong diambil dari segmen terakhirnya,
++ * dan sebaliknya path dibentuk dari sessionId. Null hanya bila keduanya tidak ada. Murni JSON, tanpa Android.
++ */
++internal fun parsePlayResponse(json: JSONObject): XcloudSession? {
++    val path = json.stringOrNull("sessionPath")?.let(::normalizeSessionPath)?.takeIf { it != "/" }
++    val id = json.stringOrNull("sessionId") ?: path?.let(::sessionIdFromPath)?.takeIf { it.isNotEmpty() }
++    if (path == null && id == null) return null
++    return XcloudSession(
++        sessionId = id.orEmpty(),
++        sessionPath = path ?: "/v5/sessions/cloud/$id",
++        state = json.stringOrNull("state").orEmpty(),
++        hasQueueConfig = json.has("queueConfig") && !json.isNull("queueConfig"),
++    )
++}
++
++/** Ringkasan sesi untuk log dan pesan error: path tersamarkan plus ada-tidaknya queueConfig. */
++internal fun describeSession(session: XcloudSession): String =
++    "sesi=${redactSessionPath(session.sessionPath)} queueConfig=${if (session.hasQueueConfig) "ada" else "tidak ada"}"
+ 
+ /** Pesan error langkah HTTP xCloud: kode, konteks (titleId/region), header diagnostik, dan isi body asli yang disamarkan. */
+ internal fun describeHttpFailure(step: String, code: Int, detail: String?, xErr: String?, cv: String?, body: String): String {
+@@ -248,10 +308,12 @@ internal class XcloudSessionClient(
+             throw XcloudSessionException("${last.message} | dicoba: ${attempts.joinToString("; ")} | body terkirim: ${redactBody(playBody(titleId, locale).toString(), 400)}", last.httpCode)
+         }
+         val json = reply.json("play")
+-        val id = json.stringOrNull("sessionId")
+-            ?: throw XcloudSessionException("[play] respons tidak berisi sessionId (titleId=$titleId) body: ${redactBody(reply.text)}", reply.code)
+-        val path = json.stringOrNull("sessionPath") ?: "/v5/sessions/cloud/$id"
+-        return XcloudSession(id, if (path.startsWith("/")) path else "/$path", json.stringOrNull("state").orEmpty())
++        val session = parsePlayResponse(json) ?: throw XcloudSessionException(
++            "[play] respons tidak berisi sessionId maupun sessionPath (titleId=$titleId) body: ${redactBody(reply.text)}",
++            reply.code,
++        )
++        Log.i(TAG, "play ok ${describeSession(session)} state=${session.state.ifEmpty { "(belum ada)" }}")
++        return session
+     }
+ 
+     /**
+@@ -266,7 +328,8 @@ internal class XcloudSessionClient(
+         val deadline = SystemClock.elapsedRealtime() + timeoutMs
+         var last = session.state
+         while (true) {
+-            val json = request("GET", "${session.sessionPath}/state", null, "state").json("state")
++            // Gagal polling /state dilempar apa adanya; detail sesi hanya menambah konteks di pesan error.
++            val json = request("GET", "${session.sessionPath}/state", null, "state", describeSession(session)).json("state")
+             val state = json.stringOrNull("state").orEmpty()
+             if (state != last) {
+                 last = state
+@@ -279,7 +342,7 @@ internal class XcloudSessionClient(
+             }
+             if (state in READY_STATES) return state
+             if (SystemClock.elapsedRealtime() > deadline) {
+-                throw XcloudSessionException("[state] server tidak siap dalam ${timeoutMs / 1000} detik (terakhir: ${last.ifEmpty { "kosong" }})")
++                throw XcloudSessionException("[state] server tidak siap dalam ${timeoutMs / 1000} detik (terakhir: ${last.ifEmpty { "kosong" }}) ${describeSession(session)}")
+             }
+             delay(1000)
+         }
+@@ -298,7 +361,7 @@ internal class XcloudSessionClient(
+             .put("messageType", "offer")
+             .put("sdp", offer)
+             .put("configuration", configuration)
+-        request("POST", "${session.sessionPath}/sdp", offerBody.toString(), "sdp-offer")
++        request("POST", "${session.sessionPath}/sdp", offerBody.toString(), "sdp-offer", describeSession(session))
+ 
+         val exchange = pollExchange("${session.sessionPath}/sdp", "sdp-answer", timeoutMs)
+         val answer = runCatching { JSONObject(exchange).stringOrNull("sdp") }.getOrNull()
+@@ -339,7 +402,11 @@ internal class XcloudSessionClient(
+     /** Hentikan sesi di server. Galat diabaikan: sesi yang sudah mati bukan masalah saat keluar. */
+     suspend fun stop(session: XcloudSession) {
+         withContext(Dispatchers.IO) {
+-            runCatching { execute("DELETE", session.sessionPath, null) }
++            val result = runCatching { execute("DELETE", session.sessionPath, null) }
++            result.onSuccess { reply ->
++                if (reply.code !in 200..299) Log.w(TAG, "stop ${describeSession(session)} HTTP ${reply.code}")
++            }
++            result.onFailure { error -> Log.w(TAG, "stop ${describeSession(session)} gagal: ${error.message}") }
+         }
+     }
+ 
+@@ -362,7 +429,7 @@ internal class XcloudSessionClient(
+                             .put("sdpMid", local.sdpMid ?: "0"),
+                     )
+                 }
+-                request("POST", path, array.toString(), "ice-send")
++                request("POST", path, array.toString(), "ice-send", describeSession(session))
+             }
+ 
+             val reply = withContext(Dispatchers.IO) { execute("GET", path, null) }
+@@ -372,7 +439,7 @@ internal class XcloudSessionClient(
+                     if (seen.add(remote.candidate)) peer.addRemoteCandidate(remote)
+                 }
+             } else if (reply.code != 202 && reply.code != 204) {
+-                throw XcloudSessionException("[ice-receive] HTTP ${reply.code}", reply.code)
++                throw XcloudSessionException("[ice-receive] HTTP ${reply.code} (${redactSessionPath(path)})", reply.code)
+             }
+ 
+             if (peer.iceConnected) break
+@@ -405,7 +472,7 @@ internal class XcloudSessionClient(
+             if (reply.code == 200) {
+                 reply.json(step).stringOrNull("exchangeResponse")?.let { return it }
+             } else if (reply.code != 202 && reply.code != 204) {
+-                throw XcloudSessionException("[$step] HTTP ${reply.code}", reply.code)
++                throw XcloudSessionException("[$step] HTTP ${reply.code} (${redactSessionPath(path)})", reply.code)
+             }
+             if (SystemClock.elapsedRealtime() > deadline) {
+                 throw XcloudSessionException("[$step] tidak ada jawaban dari server dalam ${timeoutMs / 1000} detik")
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudSessionPathTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudSessionPathTest.kt
+new file mode 100644
+index 0000000..9a839c4
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudSessionPathTest.kt
+@@ -0,0 +1,113 @@
++package com.opencloudgaming.opennow
++
++import org.json.JSONObject
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class XcloudSessionPathTest {
++    private fun parse(json: String) = parsePlayResponse(JSONObject(json))
++
++    @Test
++    fun sessionPathWithoutSessionIdYieldsIdFromLastSegment() {
++        val session = parse("""{"sessionPath":"/v5/sessions/cloud/abc-123","queueConfig":"dummy"}""")
++        assertNotNull(session)
++        assertEquals("abc-123", session!!.sessionId)
++        assertEquals("/v5/sessions/cloud/abc-123", session.sessionPath)
++        assertEquals("", session.state)
++        assertTrue(session.hasQueueConfig)
++    }
++
++    @Test
++    fun sessionPathWithoutLeadingSlashIsNormalized() {
++        val session = parse("""{"sessionPath":"v5/sessions/cloud/abc-123","queueConfig":"dummy"}""")!!
++        assertEquals("/v5/sessions/cloud/abc-123", session.sessionPath)
++        assertEquals("abc-123", session.sessionId)
++        assertTrue(session.hasQueueConfig)
++    }
++
++    @Test
++    fun trailingSlashQueryAndFullUrlAreCleanedBeforeTakingTheId() {
++        assertEquals("abc-123", parse("""{"sessionPath":"/v5/sessions/cloud/abc-123/"}""")!!.sessionId)
++        assertEquals("/v5/sessions/cloud/abc-123", parse("""{"sessionPath":"/v5/sessions/cloud/abc-123?x=1"}""")!!.sessionPath)
++        val full = parse("""{"sessionPath":"https://jpe.gssv-play-prod.xboxlive.com/v5/sessions/cloud/abc-123"}""")!!
++        assertEquals("/v5/sessions/cloud/abc-123", full.sessionPath)
++        assertEquals("abc-123", full.sessionId)
++    }
++
++    @Test
++    fun explicitSessionIdWinsAndStateIsKept() {
++        val session = parse("""{"sessionId":"id-1","sessionPath":"/v5/sessions/cloud/other","state":"WaitingForResources"}""")!!
++        assertEquals("id-1", session.sessionId)
++        assertEquals("/v5/sessions/cloud/other", session.sessionPath)
++        assertEquals("WaitingForResources", session.state)
++        assertFalse(session.hasQueueConfig)
++    }
++
++    @Test
++    fun sessionIdAloneBuildsTheDefaultPath() {
++        val session = parse("""{"sessionId":"id-1"}""")!!
++        assertEquals("id-1", session.sessionId)
++        assertEquals("/v5/sessions/cloud/id-1", session.sessionPath)
++    }
++
++    @Test
++    fun missingBothIdAndPathIsTheOnlyFailure() {
++        assertNull(parse("""{"queueConfig":"dummy"}"""))
++        assertNull(parse("""{"sessionId":"","sessionPath":""}"""))
++        assertNull(parse("""{"sessionId":null,"sessionPath":null}"""))
++        assertNull(parse("""{"sessionPath":"/"}"""))
++    }
++
++    @Test
++    fun jsonNullQueueConfigAndMissingStateAreTolerated() {
++        val session = parse("""{"sessionPath":"/v5/sessions/cloud/abc-123","queueConfig":null,"state":null}""")!!
++        assertFalse(session.hasQueueConfig)
++        assertEquals("", session.state)
++    }
++
++    @Test
++    fun sessionPathRedactionKeepsThePrefixAndHidesTheId() {
++        assertEquals("/v5/sessions/cloud/<id>", redactSessionPath("/v5/sessions/cloud/abc-123"))
++        assertEquals("/v5/sessions/cloud/<id>/state", redactSessionPath("/v5/sessions/cloud/123e4567-e89b-12d3-a456-426614174000/state"))
++        assertEquals("v5/sessions/cloud/<id>", redactSessionPath("v5/sessions/cloud/abc-123"))
++        assertEquals("/v5/sessions/cloud/play", redactSessionPath("/v5/sessions/cloud/play"))
++    }
++
++    @Test
++    fun describeSessionShowsPathStructureAndQueueConfig() {
++        val session = parse("""{"sessionPath":"/v5/sessions/cloud/abc-123","queueConfig":"dummy"}""")!!
++        assertEquals("sesi=/v5/sessions/cloud/<id> queueConfig=ada", describeSession(session))
++        assertEquals("sesi=/v5/sessions/cloud/<id> queueConfig=tidak ada", describeSession(session.copy(hasQueueConfig = false)))
++    }
++
++    @Test
++    fun redactBodyKeepsSessionPathPrefixInsteadOfMaskingTheWholePath() {
++        val uuid = "123e4567-e89b-12d3-a456-426614174000"
++        val body = """{"sessionPath":"/v5/sessions/cloud/$uuid","queueConfig":"dummy"}"""
++        val redacted = redactBody(body)
++        assertTrue(redacted, redacted.contains("/v5/sessions/cloud/<id>"))
++        assertFalse(redacted, redacted.contains(uuid))
++        assertFalse(redacted, redacted.contains("<token>"))
++        assertTrue(redacted, redacted.contains("queueConfig"))
++    }
++
++    @Test
++    fun redactBodyStillMasksLongTokensOutsidePaths() {
++        val token = "A".repeat(60)
++        val redacted = redactBody("""{"gsToken":"$token","sessionPath":"/v5/sessions/cloud/abc-123"}""")
++        assertTrue(redacted, redacted.contains("\"gsToken\":\"<token>\""))
++        assertFalse(redacted, redacted.contains(token))
++        assertTrue(redacted, redacted.contains("/v5/sessions/cloud/<id>"))
++    }
++
++    @Test
++    fun failureMessageShowsSessionStructureFromDetail() {
++        val session = parse("""{"sessionPath":"/v5/sessions/cloud/abc-123","queueConfig":"dummy"}""")!!
++        val message = describeHttpFailure("state", 404, describeSession(session), null, null, "")
++        assertEquals("[state] HTTP 404 (sesi=/v5/sessions/cloud/<id> queueConfig=ada) body: (kosong)", message)
++    }
++}
