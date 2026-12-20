@@ -1,0 +1,635 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
+index 91c6917..fb2c320 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
+@@ -46,6 +46,7 @@ internal object Xcloud {
+     const val PLAY_URL = "https://www.xbox.com/play"
+     const val SOURCE_GFN = "gfn"
+     const val SOURCE_XCLOUD = "xcloud"
++    const val SOURCE_OWNED = "xcloud-owned"
+ 
+     /** Desktop Edge: xbox.com/play only offers the web client to desktop-class browsers. */
+     const val USER_AGENT =
+@@ -117,7 +118,7 @@ internal object Xcloud {
+     }
+ }
+ 
+-/** The GFN | xCloud pill in the Discover header. Both halves are focusable for D-pad and gamepad. */
++/** The GFN | xCloud | Owned pill in the Discover header. Both halves are focusable for D-pad and gamepad. */
+ @Composable
+ internal fun CatalogSourceToggle(source: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
+     Row(
+@@ -130,6 +131,7 @@ internal fun CatalogSourceToggle(source: String, onSelect: (String) -> Unit, mod
+     ) {
+         CatalogSourceOption("GFN", source == Xcloud.SOURCE_GFN, Modifier.testTag("space-source-gfn")) { onSelect(Xcloud.SOURCE_GFN) }
+         CatalogSourceOption("xCloud", source == Xcloud.SOURCE_XCLOUD, Modifier.testTag("space-source-xcloud")) { onSelect(Xcloud.SOURCE_XCLOUD) }
++        CatalogSourceOption("Owned", source == Xcloud.SOURCE_OWNED, Modifier.testTag("space-source-owned")) { onSelect(Xcloud.SOURCE_OWNED) }
+     }
+ }
+ 
+@@ -171,7 +173,12 @@ private fun CatalogSourceOption(label: String, active: Boolean, modifier: Modifi
+ 
+ /** The xCloud catalogue has no listing API here, so it is an honest empty state with one entry point. */
+ @Composable
+-internal fun XcloudCatalogPanel(modifier: Modifier = Modifier, message: String? = null, onRetry: (() -> Unit)? = null) {
++internal fun XcloudCatalogPanel(
++    modifier: Modifier = Modifier,
++    message: String? = null,
++    onRetry: (() -> Unit)? = null,
++    onLogin: (() -> Unit)? = null,
++) {
+     val context = LocalContext.current
+     Box(modifier.fillMaxSize().testTag("space-xcloud-panel"), contentAlignment = Alignment.Center) {
+         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+@@ -183,11 +190,19 @@ internal fun XcloudCatalogPanel(modifier: Modifier = Modifier, message: String?
+                 textAlign = TextAlign.Center,
+                 modifier = Modifier.padding(horizontal = 32.dp),
+             )
+-            Button(
+-                onClick = { Xcloud.launch(context) },
+-                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = SpaceInk),
+-                modifier = Modifier.height(44.dp).testTag("space-xcloud-open"),
+-            ) { Text("Buka xCloud / Login") }
++            if (onLogin != null) {
++                Button(
++                    onClick = onLogin,
++                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = SpaceInk),
++                    modifier = Modifier.height(44.dp).testTag("space-xcloud-login"),
++                ) { Text("Login xCloud") }
++            } else {
++                Button(
++                    onClick = { Xcloud.launch(context) },
++                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = SpaceInk),
++                    modifier = Modifier.height(44.dp).testTag("space-xcloud-open"),
++                ) { Text("Buka xCloud / Login") }
++            }
+             if (onRetry != null) {
+                 Button(
+                     onClick = onRetry,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index 46d873b..e924ea2 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -640,7 +640,19 @@ private class XcloudNativeSession(private val context: Context) {
+         }
+         client = sessionClient
+         session = created
+-        sessionClient.awaitReady(created) { state -> onStatus(statusText(state)) }
++        var currentState = ""
++        var estimate: XcloudWaitEstimate? = null
++        sessionClient.awaitReady(
++            created,
++            onState = { state ->
++                currentState = state
++                onStatus(xcloudStatusText(state, estimate))
++            },
++            onWait = { wait ->
++                estimate = wait
++                onStatus(xcloudStatusText(currentState, wait))
++            },
++        )
+         onStatus("Menyambung stream...")
+         audioGuard.begin()
+         val webRtc = withContext(Dispatchers.Default) { XcloudWebRtcPeer(context) }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOwned.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOwned.kt
+new file mode 100644
+index 0000000..92ec338
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOwned.kt
+@@ -0,0 +1,214 @@
++package com.opencloudgaming.opennow
++
++import android.content.Context
++import java.util.Locale
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.coroutineScope
++import kotlinx.coroutines.withContext
++import okhttp3.Request
++import org.json.JSONArray
++import org.json.JSONObject
++
++/** Satu judul di /v2/titles yang `details.hasEntitlement == true` untuk akun ini. */
++internal data class XcloudOwnedTitle(
++    val productId: String,
++    val titleId: String,
++    val isFreeInStore: Boolean?,
++    val programs: List<String>,
++    val maxSessionLengthInSeconds: Long?,
++)
++
++/**
++ * Hasil menyaring /v2/titles: [totalTitles] judul terbaca dari server, [owned] yang punya entitlement (berbayar lebih
++ * dulu), dan [skipped] entitlement tanpa productId/titleId yang tidak bisa dipakai.
++ */
++internal data class XcloudOwnedList(val totalTitles: Int, val owned: List<XcloudOwnedTitle>, val skipped: Int = 0) {
++    val paidCount: Int get() = owned.count { it.isFreeInStore != true }
++    val freeCount: Int get() = owned.count { it.isFreeInStore == true }
++}
++
++/** Penyaring murni (tanpa jaringan/Android) untuk respons GET /v2/titles. */
++internal object XcloudOwnedParser {
++    /** Null bila respons bukan JSON atau tidak punya array judul (struktur tak dikenal). */
++    fun parse(json: String): XcloudOwnedList? {
++        val root: Any = runCatching { org.json.JSONTokener(json).nextValue() }.getOrNull() ?: return null
++        val items: JSONArray = when (root) {
++            is JSONArray -> root
++            is JSONObject -> root.optJSONArray("results") ?: root.optJSONArray("titles") ?: root.optJSONArray("items")
++            else -> null
++        } ?: return null
++        val owned = LinkedHashMap<String, XcloudOwnedTitle>()
++        var skipped = 0
++        for (index in 0 until items.length()) {
++            val item = items.optJSONObject(index) ?: continue
++            val details = item.optJSONObject("details")
++            if (!isTrue(details?.opt("hasEntitlement") ?: item.opt("hasEntitlement"))) continue
++            val productId = scalar(details, "productId") ?: scalar(item, "productId")
++            val titleId = scalar(item, "titleId") ?: scalar(details, "titleId")
++            if (productId == null || titleId == null) {
++                skipped++
++                continue
++            }
++            if (owned.containsKey(productId.uppercase(Locale.ROOT))) continue
++            val free = (details?.opt("isFreeInStore") ?: item.opt("isFreeInStore"))?.let(::isTrue)
++            val programs = strings(details?.optJSONArray("programs") ?: item.optJSONArray("programs"))
++            val maxSession = (details?.opt("maxSessionLengthInSeconds") ?: item.opt("maxSessionLengthInSeconds")).let(::number)
++            owned[productId.uppercase(Locale.ROOT)] = XcloudOwnedTitle(productId, titleId, free, programs, maxSession)
++        }
++        // Berbayar (isFreeInStore != true) diutamakan; urutan server dipertahankan di dalam tiap kelompok.
++        val sorted = owned.values.sortedBy { if (it.isFreeInStore == true) 1 else 0 }
++        return XcloudOwnedList(items.length(), sorted, skipped)
++    }
++
++    private fun isTrue(value: Any?): Boolean = when (value) {
++        is Boolean -> value
++        is String -> value.trim().equals("true", ignoreCase = true)
++        else -> false
++    }
++
++    private fun scalar(source: JSONObject?, key: String): String? {
++        if (source == null || source.isNull(key)) return null
++        val value = source.opt(key)
++        if (value is JSONObject || value is JSONArray) return null
++        return value.toString().trim().takeIf { it.isNotEmpty() }
++    }
++
++    private fun strings(array: JSONArray?): List<String> {
++        if (array == null) return emptyList()
++        return (0 until array.length()).mapNotNull { index ->
++            array.opt(index)?.takeIf { it !is JSONObject && it !is JSONArray && !JSONObject.NULL.equals(it) }
++                ?.toString()?.trim()?.takeIf { it.isNotEmpty() }
++        }
++    }
++
++    private fun number(value: Any?): Long? = when (value) {
++        is Number -> value.toLong()
++        is String -> value.trim().toLongOrNull()
++        else -> null
++    }
++}
++
++/** Daftar game milik akun siap tampil: judul dan poster dari DisplayCatalog digabung dengan hasil [XcloudOwnedList]. */
++internal data class XcloudOwnedResult(
++    val region: String,
++    val list: XcloudOwnedList,
++    val games: List<XcloudGame>,
++    /** Entitlement yang judulnya tidak terbaca dari DisplayCatalog (tidak ditampilkan). */
++    val missingMetadata: Int,
++) {
++    val summary: String get() = describeOwnedSummary(region, list, missingMetadata)
++}
++
++/** "412 judul terbaca dari server (JapanEast) · 37 dimiliki: 12 berbayar, 25 gratis · 3 tanpa info katalog". */
++internal fun describeOwnedSummary(region: String, list: XcloudOwnedList, missingMetadata: Int): String {
++    val parts = ArrayList<String>()
++    parts += "${list.totalTitles} judul terbaca dari server ($region)"
++    parts += "${list.owned.size} dimiliki: ${list.paidCount} berbayar, ${list.freeCount} gratis"
++    if (missingMetadata > 0) parts += "$missingMetadata tanpa info katalog"
++    if (list.skipped > 0) parts += "${list.skipped} tanpa id"
++    return parts.joinToString(" · ")
++}
++
++/** Pesan di panel tab Owned saat daftar kosong, gagal, atau masih dimuat. */
++internal fun xcloudOwnedPanelMessage(result: XcloudOwnedResult?, error: String?, query: String): String = when {
++    error != null -> error
++    result == null -> "Memuat game milik akun dari server xCloud..."
++    result.list.owned.isEmpty() ->
++        "Server membaca ${result.list.totalTitles} judul di ${result.region}, tetapi tidak ada yang hasEntitlement=true " +
++            "untuk akun ini. Game yang dibeli di luar langganan atau di region lain tidak akan muncul di sini."
++    result.games.isEmpty() ->
++        "${result.list.owned.size} judul dimiliki, tetapi info katalog (judul/poster) tidak terbaca dari DisplayCatalog. " +
++            "Coba lagi nanti."
++    query.isNotBlank() -> "Tidak ada game milik akun yang cocok dengan \"${query.trim()}\". ${result.summary}"
++    else -> result.summary
++}
++
++internal class XcloudOwnedFailure(val message: String, val needsLogin: Boolean)
++
++internal fun xcloudOwnedFailure(error: Throwable): XcloudOwnedFailure = when {
++    error is XcloudAuthException ->
++        XcloudOwnedFailure("Login xCloud native belum siap: ${error.message}", needsLogin = true)
++    error is XcloudSessionException && (error.httpCode == 401 || error.httpCode == 403) ->
++        XcloudOwnedFailure("Server menolak token xCloud. Login ulang untuk melihat game milik akun.", needsLogin = true)
++    else -> XcloudOwnedFailure("Gagal membaca game milik akun: ${error.message ?: error.javaClass.simpleName}", needsLogin = false)
++}
++
++/**
++ * Game milik akun: GET /v2/titles disaring `hasEntitlement == true` ([XcloudSessionClient.loadOwnedTitles]), lalu judul
++ * dan poster tiap productId diambil dari DisplayCatalog (endpoint yang sama dengan katalog Game Pass, tetapi kode
++ * katalog itu tidak disentuh). Hasil di-cache di memori per token sesi: kunci memuat baseUri dan hash gsToken, jadi
++ * login ulang atau token yang diperbarui otomatis memuat ulang; [force] memaksa muat ulang.
++ */
++internal object XcloudOwnedGames {
++    private const val PRODUCTS_URL = "https://displaycatalog.mp.microsoft.com/v7.0/products"
++    private const val BATCH = 60
++
++    private class Entry(val key: String, val result: XcloudOwnedResult)
++
++    @Volatile
++    private var entry: Entry? = null
++
++    suspend fun load(context: Context, force: Boolean = false): XcloudOwnedResult {
++        val gs = XcloudAuth.ensureGsSession(context)
++        val key = "${gs.baseUri}|${gs.gsToken.hashCode()}"
++        if (!force) entry?.takeIf { it.key == key }?.let { return it.result }
++        val list = XcloudSessionClient(gs).loadOwnedTitles()
++        val games = fetchGames(list.owned.map { it.productId })
++        val order = list.owned.withIndex().associate { (index, title) -> title.productId.uppercase(Locale.ROOT) to index }
++        // Berbayar dulu (urutan [list.owned]), lalu abjad di dalam kelompok yang sama.
++        val paid = list.owned.filter { it.isFreeInStore != true }.map { it.productId.uppercase(Locale.ROOT) }.toSet()
++        val sorted = games.sortedWith(
++            compareBy<XcloudGame>({ if (it.id.uppercase(Locale.ROOT) in paid) 0 else 1 }, { it.title.lowercase(Locale.ROOT) }, { order[it.id.uppercase(Locale.ROOT)] ?: 0 }),
++        )
++        val result = XcloudOwnedResult(gs.region, list, sorted, (list.owned.size - sorted.size).coerceAtLeast(0))
++        entry = Entry(key, result)
++        return result
++    }
++
++    /** Batch yang gagal dilewati; judul yang tidak terbaca tidak menggagalkan daftar. */
++    private suspend fun fetchGames(ids: List<String>): List<XcloudGame> = coroutineScope {
++        ids.chunked(BATCH).chunked(3).flatMap { group ->
++            group.map { batch ->
++                async {
++                    try {
++                        fetchBatch(batch)
++                    } catch (error: CancellationException) {
++                        throw error
++                    } catch (error: Exception) {
++                        emptyList()
++                    }
++                }
++            }.awaitAll().flatten()
++        }.distinctBy { it.id.uppercase(Locale.ROOT) }
++    }
++
++    private suspend fun fetchBatch(ids: List<String>): List<XcloudGame> = withContext(Dispatchers.IO) {
++        val url = "$PRODUCTS_URL?bigIds=${ids.joinToString(",")}&market=US&languages=en-us"
++        val body = XcloudAuth.http.newCall(Request.Builder().url(url).header("Accept", "application/json").build()).execute().use { response ->
++            check(response.isSuccessful) { "HTTP ${response.code}" }
++            response.body.string()
++        }
++        val products = JSONObject(body).optJSONArray("Products") ?: return@withContext emptyList()
++        (0 until products.length()).mapNotNull { index ->
++            val product = products.optJSONObject(index) ?: return@mapNotNull null
++            val id = product.optString("ProductId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
++            val props = product.optJSONArray("LocalizedProperties")?.optJSONObject(0) ?: return@mapNotNull null
++            val title = props.optString("ProductTitle").takeIf { it.isNotBlank() } ?: return@mapNotNull null
++            XcloudGame(id, title, cover(props.optJSONArray("Images")))
++        }
++    }
++
++    private fun cover(images: JSONArray?): String? {
++        if (images == null) return null
++        fun uri(purpose: String): String? = (0 until images.length()).asSequence()
++            .mapNotNull { images.optJSONObject(it) }
++            .firstOrNull { it.optString("ImagePurpose") == purpose && it.optString("Uri").isNotBlank() }
++            ?.optString("Uri")
++        val raw = uri("Poster") ?: uri("BoxArt") ?: return null
++        val absolute = if (raw.startsWith("//")) "https:$raw" else raw
++        return if (absolute.contains('?')) absolute else "$absolute?w=480&q=90"
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index f82f38a..08668fb 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -247,8 +247,67 @@ internal fun decideStateAction(state: String, errorCode: String?, connectSent: B
+     else -> StateAction.WAIT
+ }
+ 
+-/** Teks status di layar loading untuk state server; antrean dan provisioning menyebut nama state-nya. */
+-internal fun xcloudStatusText(state: String): String = when (state) {
++/**
++ * Perkiraan tunggu dari `waitingTimes` di respons /state. [totalSeconds] adalah angka yang ditampilkan; alokasi dan
++ * provisioning disimpan terpisah bila server mengirimnya.
++ */
++internal data class XcloudWaitEstimate(val totalSeconds: Int, val allocationSeconds: Int? = null, val provisioningSeconds: Int? = null)
++
++/**
++ * Membaca perkiraan antrean dari `/state`: `waitingTimes.estimatedTotalWaitTimeInSeconds`, atau jumlah
++ * `estimatedAllocationTimeInSeconds` + `estimatedProvisioningTimeInSeconds`, atau field `...InSeconds` numerik terbesar
++ * di `waitingTimes` (dicari juga di level atas JSON). Null bila tidak ada angka positif.
++ */
++internal fun parseWaitEstimate(json: JSONObject): XcloudWaitEstimate? {
++    fun seconds(source: JSONObject?, key: String): Int? {
++        if (source == null || source.isNull(key)) return null
++        val value = when (val raw = source.opt(key)) {
++            is Number -> raw.toDouble()
++            is String -> raw.trim().toDoubleOrNull()
++            else -> null
++        } ?: return null
++        return if (value.isNaN() || value <= 0.0 || value > 86_400.0) null else Math.ceil(value).toInt()
++    }
++    val sources = listOfNotNull(json.optJSONObject("waitingTimes"), json)
++    for (source in sources) {
++        val allocation = seconds(source, "estimatedAllocationTimeInSeconds")
++        val provisioning = seconds(source, "estimatedProvisioningTimeInSeconds")
++        val total = seconds(source, "estimatedTotalWaitTimeInSeconds")
++            ?: if (allocation != null || provisioning != null) (allocation ?: 0) + (provisioning ?: 0) else null
++        if (total != null) return XcloudWaitEstimate(total, allocation, provisioning)
++    }
++    val waiting = json.optJSONObject("waitingTimes") ?: return null
++    val similar = waiting.keys().asSequence().filter { it.endsWith("InSeconds") }.mapNotNull { seconds(waiting, it) }.maxOrNull()
++    return similar?.let { XcloudWaitEstimate(it) }
++}
++
++/** 150 -> "2 mnt 30 dtk", 45 -> "45 dtk", 180 -> "3 mnt", 3900 -> "1 jam 5 mnt". Kosong bila [seconds] tidak positif. */
++internal fun formatWaitSeconds(seconds: Int): String {
++    if (seconds <= 0) return ""
++    val hours = seconds / 3600
++    val minutes = seconds % 3600 / 60
++    val rest = seconds % 60
++    return when {
++        hours > 0 -> if (minutes == 0) "$hours jam" else "$hours jam $minutes mnt"
++        minutes > 0 -> if (rest == 0) "$minutes mnt" else "$minutes mnt $rest dtk"
++        else -> "$rest dtk"
++    }
++}
++
++/**
++ * Teks status di layar loading untuk state server; antrean dan provisioning menyebut nama state-nya. Dengan
++ * [estimate], state antrean dan provisioning ikut menyebut perkiraan tunggu ("est. ~2 mnt 30 dtk").
++ */
++internal fun xcloudStatusText(state: String, estimate: XcloudWaitEstimate? = null): String {
++    val eta = estimate?.totalSeconds?.let(::formatWaitSeconds)?.takeIf { it.isNotEmpty() }?.let { ", est. ~$it" }.orEmpty()
++    return when (state) {
++        "Provisioning" -> "Menyiapkan server xCloud (Provisioning$eta)..."
++        "WaitingForResources", "Queued" -> "Menunggu antrean server ($state$eta)..."
++        else -> xcloudBaseStatusText(state)
++    }
++}
++
++private fun xcloudBaseStatusText(state: String): String = when (state) {
+     "", "New" -> "Menyiapkan server xCloud..."
+     "Provisioning" -> "Menyiapkan server xCloud (Provisioning)..."
+     "WaitingForResources", "Queued" -> "Menunggu antrean server ($state)..."
+@@ -608,6 +667,7 @@ internal class XcloudSessionClient(
+         session: XcloudSession,
+         timeoutMs: Long = 180_000L,
+         onState: (String) -> Unit = {},
++        onWait: (XcloudWaitEstimate) -> Unit = {},
+     ): String {
+         val budgetMs = if (session.hasQueueConfig) maxOf(timeoutMs, QUEUE_TIMEOUT_MS) else timeoutMs
+         var deadline = SystemClock.elapsedRealtime() + budgetMs
+@@ -616,6 +676,7 @@ internal class XcloudSessionClient(
+         var connectTokenLoaded = false
+         var loadedToken: XcloudConnectToken? = null
+         var readyToConnectSince = 0L
++        var lastEstimate: XcloudWaitEstimate? = null
+         while (true) {
+             // Gagal polling /state dilempar apa adanya; detail sesi hanya menambah konteks di pesan error.
+             val json = request("GET", "${session.sessionPath}/state", null, "state", describeSession(session)).json("state")
+@@ -628,6 +689,11 @@ internal class XcloudSessionClient(
+                 last = state
+                 onState(state)
+             }
++            // Perkiraan antrean berubah tiap polling; hanya perubahan yang diteruskan supaya layar loading tidak terlihat diam.
++            parseWaitEstimate(json)?.takeIf { it != lastEstimate }?.let {
++                lastEstimate = it
++                onWait(it)
++            }
+             val now = SystemClock.elapsedRealtime()
+             if (state == "ReadyToConnect") {
+                 if (readyToConnectSince == 0L) readyToConnectSince = now
+@@ -769,6 +835,18 @@ internal class XcloudSessionClient(
+         return match
+     }
+ 
++    /**
++     * Daftar judul yang dimiliki akun di region ini, dari GET /v2/titles (token dan header sesi yang sama dengan
++     * [resolveTitleId]). Gagal HTTP atau struktur respons tak dikenal dilempar dengan alasan, tidak jadi daftar kosong.
++     */
++    suspend fun loadOwnedTitles(): XcloudOwnedList {
++        val reply = request("GET", "/v2/titles", null, "titles", "region=${gs.region} owned")
++        return XcloudOwnedParser.parse(reply.text) ?: throw XcloudSessionException(
++            "[titles] respons /v2/titles di ${gs.region} tidak berisi daftar judul. ${redactBody(reply.text, 200)}",
++            reply.code,
++        )
++    }
++
+     /** Menjaga sesi tetap hidup; klien web mengirimnya tiap 30 detik. Galat jaringan diabaikan, polling berikutnya mencoba lagi. */
+     suspend fun sendKeepalive(session: XcloudSession) {
+         withContext(Dispatchers.IO) {
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudOwnedTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudOwnedTest.kt
+new file mode 100644
+index 0000000..32349a4
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudOwnedTest.kt
+@@ -0,0 +1,119 @@
++package com.opencloudgaming.opennow
++
++import org.json.JSONObject
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class XcloudOwnedTest {
++    private val titles = """
++        {"results":[
++          {"titleId":"1001","details":{"productId":"RDR2PRODUCT1","hasEntitlement":true,"isFreeInStore":false,
++            "programs":["xgpu","xgpuweb"],"maxSessionLengthInSeconds":28800}},
++          {"titleId":"1002","details":{"productId":"FORTNITE0001","hasEntitlement":true,"isFreeInStore":true,"maxSessionLengthInSeconds":3600}},
++          {"titleId":"1003","details":{"productId":"NOTOWNED0001","hasEntitlement":false,"isFreeInStore":false}},
++          {"titleId":"1004","details":{"productId":"NOFLAG000001"}},
++          {"titleId":1005,"details":{"productId":"STRINGTRUE001","hasEntitlement":"true","isFreeInStore":"false"}},
++          {"details":{"productId":"NOTITLEID001","hasEntitlement":true}},
++          {"titleId":"1001","details":{"productId":"rdr2product1","hasEntitlement":true}}
++        ]}
++    """.trimIndent()
++
++    @Test
++    fun keepsOnlyEntitledTitlesAndCountsTheWholeList() {
++        val list = XcloudOwnedParser.parse(titles)!!
++        assertEquals(7, list.totalTitles)
++        assertEquals(listOf("RDR2PRODUCT1", "STRINGTRUE001", "FORTNITE0001"), list.owned.map { it.productId })
++        assertEquals(1, list.skipped) // entitled but without a titleId
++    }
++
++    @Test
++    fun paidTitlesComeBeforeFreeOnesAndFieldsAreCarried() {
++        val list = XcloudOwnedParser.parse(titles)!!
++        assertEquals(2, list.paidCount)
++        assertEquals(1, list.freeCount)
++        val rdr = list.owned.first()
++        assertEquals("1001", rdr.titleId)
++        assertEquals(false, rdr.isFreeInStore)
++        assertEquals(listOf("xgpu", "xgpuweb"), rdr.programs)
++        assertEquals(28800L, rdr.maxSessionLengthInSeconds)
++        assertEquals("1005", list.owned[1].titleId) // numeric titleId becomes text
++        assertNull(list.owned[2].programs.firstOrNull())
++    }
++
++    @Test
++    fun acceptsArrayRootAndRejectsUnknownShapes() {
++        val array = """[{"titleId":"7","details":{"productId":"ABCDEFGHIJKL","hasEntitlement":true}}]"""
++        assertEquals(1, XcloudOwnedParser.parse(array)!!.owned.size)
++        assertNull(XcloudOwnedParser.parse("bukan json"))
++        assertNull(XcloudOwnedParser.parse("""{"foo":1}"""))
++        assertEquals(0, XcloudOwnedParser.parse("""{"results":[]}""")!!.owned.size)
++    }
++
++    @Test
++    fun summaryShowsCountsSoAnEmptyOwnedListIsExplained() {
++        val list = XcloudOwnedParser.parse(titles)!!
++        assertEquals(
++            "7 judul terbaca dari server (JapanEast) · 3 dimiliki: 2 berbayar, 1 gratis · 1 tanpa info katalog · 1 tanpa id",
++            describeOwnedSummary("JapanEast", list, missingMetadata = 1),
++        )
++        val none = XcloudOwnedResult("JapanEast", XcloudOwnedList(412, emptyList()), emptyList(), 0)
++        val message = xcloudOwnedPanelMessage(none, null, "")
++        assertTrue(message, message.contains("412 judul") && message.contains("hasEntitlement=true"))
++        assertEquals("gagal", xcloudOwnedPanelMessage(none, "gagal", ""))
++        assertTrue(xcloudOwnedPanelMessage(null, null, "").startsWith("Memuat"))
++    }
++}
++
++class XcloudWaitEstimateTest {
++    @Test
++    fun readsTotalWaitFromWaitingTimes() {
++        val json = JSONObject("""{"state":"WaitingForResources","waitingTimes":{"estimatedAllocationTimeInSeconds":120,"estimatedProvisioningTimeInSeconds":30,"estimatedTotalWaitTimeInSeconds":150}}""")
++        assertEquals(XcloudWaitEstimate(150, 120, 30), parseWaitEstimate(json))
++    }
++
++    @Test
++    fun fallsBackToAllocationPlusProvisioningThenAnySecondsField() {
++        val sum = JSONObject("""{"waitingTimes":{"estimatedAllocationTimeInSeconds":"90.2","estimatedProvisioningTimeInSeconds":10}}""")
++        assertEquals(101, parseWaitEstimate(sum)!!.totalSeconds) // 90.2 rounds up to 91
++        val similar = JSONObject("""{"waitingTimes":{"estimatedQueueDelayInSeconds":45,"other":"x"}}""")
++        assertEquals(45, parseWaitEstimate(similar)!!.totalSeconds)
++        val topLevel = JSONObject("""{"state":"Queued","estimatedTotalWaitTimeInSeconds":60}""")
++        assertEquals(60, parseWaitEstimate(topLevel)!!.totalSeconds)
++    }
++
++    @Test
++    fun ignoresMissingZeroNegativeAndNullValues() {
++        assertNull(parseWaitEstimate(JSONObject("""{"state":"WaitingForResources"}""")))
++        assertNull(parseWaitEstimate(JSONObject("""{"waitingTimes":{"estimatedTotalWaitTimeInSeconds":0}}""")))
++        assertNull(parseWaitEstimate(JSONObject("""{"waitingTimes":{"estimatedTotalWaitTimeInSeconds":-5}}""")))
++        assertNull(parseWaitEstimate(JSONObject("""{"waitingTimes":{"estimatedTotalWaitTimeInSeconds":null}}""")))
++        assertNull(parseWaitEstimate(JSONObject("""{"waitingTimes":"tidak ada"}""")))
++    }
++
++    @Test
++    fun formatsMinutesAndSeconds() {
++        assertEquals("45 dtk", formatWaitSeconds(45))
++        assertEquals("2 mnt 30 dtk", formatWaitSeconds(150))
++        assertEquals("3 mnt", formatWaitSeconds(180))
++        assertEquals("1 jam 5 mnt", formatWaitSeconds(3900))
++        assertEquals("", formatWaitSeconds(0))
++    }
++
++    @Test
++    fun statusTextShowsTheEstimateOnlyWhileWaiting() {
++        val estimate = XcloudWaitEstimate(150)
++        assertEquals(
++            "Menunggu antrean server (WaitingForResources, est. ~2 mnt 30 dtk)...",
++            xcloudStatusText("WaitingForResources", estimate),
++        )
++        assertEquals("Menunggu antrean server (Queued, est. ~2 mnt 30 dtk)...", xcloudStatusText("Queued", estimate))
++        assertEquals("Menyiapkan server xCloud (Provisioning, est. ~2 mnt 30 dtk)...", xcloudStatusText("Provisioning", estimate))
++        assertEquals("Menunggu antrean server (WaitingForResources)...", xcloudStatusText("WaitingForResources", null))
++        assertEquals("Menunggu sesi siap (ReadyToConnect)...", xcloudStatusText("ReadyToConnect", estimate))
++        assertEquals("Server siap, menyambung...", xcloudStatusText("Provisioned", estimate))
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
+index 0752740..1df565f 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
+@@ -35,14 +35,15 @@ internal fun SpaceDiscoverCatalog(games: List<GameInfo>, selectedId: String?, gr
+     // Each source keeps its own list; switching never reloads or clears the GFN games above.
+     var source by rememberSaveable { mutableStateOf(Xcloud.SOURCE_GFN) }
+     val gfnActive = source == Xcloud.SOURCE_GFN
++    val ownedActive = source == Xcloud.SOURCE_OWNED
+     val context = LocalContext.current
+     var xcloudGames by remember { mutableStateOf(XcloudCatalog.cached()?.map(XcloudGame::toGameInfo)) }
+     var xcloudFailed by remember { mutableStateOf(false) }
+     var xcloudReload by remember { mutableIntStateOf(0) }
+     var xcloudSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
+     val xcloudGridState = rememberLazyGridState()
+-    LaunchedEffect(gfnActive, xcloudReload) {
+-        if (!gfnActive && (xcloudGames == null || xcloudReload > 0)) {
++    LaunchedEffect(source, xcloudReload) {
++        if (source == Xcloud.SOURCE_XCLOUD && (xcloudGames == null || xcloudReload > 0)) {
+             xcloudFailed = false
+             try {
+                 xcloudGames = XcloudCatalog.load(context, force = xcloudReload > 0).map(XcloudGame::toGameInfo)
+@@ -52,10 +53,27 @@ internal fun SpaceDiscoverCatalog(games: List<GameInfo>, selectedId: String?, gr
+             }
+         }
+     }
++    // Owned tab: GET /v2/titles filtered by hasEntitlement, loaded again on every visit (cached per token inside).
++    var ownedResult by remember { mutableStateOf<XcloudOwnedResult?>(null) }
++    var ownedError by remember { mutableStateOf<XcloudOwnedFailure?>(null) }
++    var ownedReload by remember { mutableIntStateOf(0) }
++    LaunchedEffect(source, ownedReload) {
++        if (source == Xcloud.SOURCE_OWNED) {
++            ownedError = null
++            try {
++                ownedResult = XcloudOwnedGames.load(context, force = ownedReload > 0)
++            } catch (error: Exception) {
++                if (error is kotlinx.coroutines.CancellationException) throw error
++                ownedResult = null
++                ownedError = xcloudOwnedFailure(error)
++            }
++        }
++    }
+     // The search box above filters whichever catalogue is showing; the other is left untouched.
+     val shownGames = if (gfnActive) games else {
+         val query = searchQuery.trim()
+-        xcloudGames.orEmpty().filter { query.isEmpty() || it.title.contains(query, ignoreCase = true) }
++        val pool = if (ownedActive) ownedResult?.games.orEmpty().map(XcloudGame::toGameInfo) else xcloudGames.orEmpty()
++        pool.filter { query.isEmpty() || it.title.contains(query, ignoreCase = true) }
+     }
+     val shownSelectedId = if (gfnActive) selectedId else xcloudSelectedId
+     Column(modifier.fillMaxWidth().spaceArrival("discover-catalog")) {
+@@ -71,14 +89,23 @@ internal fun SpaceDiscoverCatalog(games: List<GameInfo>, selectedId: String?, gr
+             XcloudCatalogPanel(
+                 Modifier.weight(1f).fillMaxWidth(),
+                 message = when {
++                    ownedActive -> xcloudOwnedPanelMessage(ownedResult, ownedError?.message, searchQuery)
+                     xcloudFailed -> "Katalog xCloud gagal dimuat. Cek koneksi lo, atau buka xCloud langsung."
+                     xcloudGames == null -> "Memuat katalog xCloud..."
+                     else -> null
+                 },
+-                onRetry = if (xcloudFailed) ({ xcloudReload++ }) else null,
++                onRetry = when {
++                    ownedActive -> if (ownedResult != null || ownedError != null) ({ ownedReload++ }) else null
++                    xcloudFailed -> ({ xcloudReload++ })
++                    else -> null
++                },
++                onLogin = if (ownedActive && ownedError?.needsLogin == true) ({ XcloudAuth.launchLogin(context) }) else null,
+             )
+             return@Column
+         }
++        if (ownedActive) ownedResult?.let {
++            Text(it.summary, color = SpaceMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
++        }
+         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+             // Fit a complete cover and its focus frame even on short landscape phones.
+             val slotWidth = minOf(if (compact) 148.dp else 184.dp,
