@@ -1,0 +1,973 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 25f1e76..d4a3a5f 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -138,6 +138,10 @@
+             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+             android:exported="false"
+             android:screenOrientation="sensorLandscape" />
++        <activity
++            android:name=".XcloudLoginActivity"
++            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
++            android:exported="false" />
+         <provider
+             android:name="androidx.core.content.FileProvider"
+             android:authorities="${applicationId}.updates"
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
+index 7f6d981..7f2aa16 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
+@@ -183,9 +183,13 @@ internal fun XcloudAccountSettings() {
+     val context = LocalContext.current
+     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+     var loggedIn by remember { mutableStateOf(Xcloud.isLoggedIn()) }
++    var nativeSignedIn by remember { mutableStateOf(XcloudAuth.isSignedIn(context)) }
+     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) loggedIn = Xcloud.isLoggedIn()
++            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
++                loggedIn = Xcloud.isLoggedIn()
++                nativeSignedIn = XcloudAuth.isSignedIn(context)
++            }
+         }
+         lifecycleOwner.lifecycle.addObserver(observer)
+         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+@@ -197,14 +201,22 @@ internal fun XcloudAccountSettings() {
+             value = if (loggedIn) "Sudah Login" else "Belum Login",
+             onClick = { Xcloud.launch(context) },
+         )
+-        if (loggedIn) {
++        com.opencloudgaming.opennow.ui.controls.ControlActionRow(
++            label = "Akun xCloud (native)",
++            actionLabel = if (nativeSignedIn) "Login ulang" else "Login native",
++            value = if (nativeSignedIn) "Token tersimpan, region ${XcloudAuth.REGION}" else "Belum login",
++            onClick = { XcloudAuth.launchLogin(context) },
++        )
++        if (loggedIn || nativeSignedIn) {
+             com.opencloudgaming.opennow.ui.controls.ControlActionRow(
+                 label = "Logout xCloud",
+                 actionLabel = "Logout",
+-                value = "Hapus sesi xbox.com, microsoft.com dan live.com saja. Akun GFN tidak disentuh.",
++                value = "Hapus sesi xbox.com, microsoft.com, live.com dan token native. Akun GFN tidak disentuh.",
+                 onClick = {
+                     Xcloud.logout()
++                    XcloudAuth.signOut(context)
+                     loggedIn = Xcloud.isLoggedIn()
++                    nativeSignedIn = XcloudAuth.isSignedIn(context)
+                     Toast.makeText(context, "Sesi xCloud dihapus", Toast.LENGTH_SHORT).show()
+                 },
+             )
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+new file mode 100644
+index 0000000..fa7f988
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+@@ -0,0 +1,504 @@
++package com.opencloudgaming.opennow
++
++import android.annotation.SuppressLint
++import android.app.Activity
++import android.content.Context
++import android.content.Intent
++import android.content.SharedPreferences
++import android.graphics.Bitmap
++import android.os.Bundle
++import android.webkit.CookieManager
++import android.webkit.WebResourceRequest
++import android.webkit.WebView
++import android.webkit.WebViewClient
++import androidx.activity.ComponentActivity
++import androidx.activity.compose.BackHandler
++import androidx.activity.compose.setContent
++import androidx.compose.foundation.background
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.Button
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.DisposableEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.viewinterop.AndroidView
++import java.io.IOException
++import java.net.URLDecoder
++import java.net.URLEncoder
++import java.text.ParseException
++import java.text.SimpleDateFormat
++import java.util.Locale
++import java.util.TimeZone
++import java.util.UUID
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import okhttp3.MediaType.Companion.toMediaType
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.RequestBody.Companion.toRequestBody
++import org.json.JSONArray
++import org.json.JSONException
++import org.json.JSONObject
++
++/** Gagal di salah satu langkah login xCloud native. [step] menunjuk langkahnya, [httpCode] kode HTTP bila ada. */
++internal class XcloudAuthException(
++    message: String,
++    val step: String,
++    val httpCode: Int? = null,
++    cause: Throwable? = null,
++) : IOException(message, cause)
++
++/** Token OAuth2 dari login.live.com (implicit grant). */
++internal data class XcloudLiveToken(val accessToken: String, val expiresAtMs: Long, val refreshToken: String?)
++
++/** Hasil akhir login GSSV: token sesi streaming dan alamat region yang dipilih. */
++internal data class XcloudGsSession(val gsToken: String, val baseUri: String, val region: String, val expiresAtMs: Long)
++
++/**
++ * Alur login xCloud native, tanpa memuat xbox.com/play:
++ *
++ *   WebView login.live.com (hanya menangkap redirect oauth20_desktop.srf)
++ *     -> User Token (user.auth.xboxlive.com)
++ *     -> XSTS Token (xsts.auth.xboxlive.com, relying party gssv)
++ *     -> login GSSV (xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user, X-Forwarded-For Jepang)
++ *     -> gsToken + baseUri region JapanEast
++ *
++ * Semua token disimpan di SharedPreferences("opennow_xcloud") dengan awalan kunci `auth_`, terpisah dari
++ * token GFN dan dari cache katalog xCloud di file prefs yang sama. Kode GFN tidak disentuh.
++ */
++internal object XcloudAuth {
++    // Asumsi yang belum bisa dites ke server Microsoft dari sini: kalau login gagal di langkah "oauth" atau
++    // "user-token", client id / scope / awalan ticket di bawah ini yang pertama dicurigai.
++    const val CLIENT_ID = "0000000048093EE3"
++    const val SCOPE = "service::user.auth.xboxlive.com::MBI_SSL"
++    const val REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf"
++    const val FORWARDED_FOR = "133.130.100.1"
++    const val REGION = "JapanEast"
++
++    private const val AUTHORIZE_URL = "https://login.live.com/oauth20_authorize.srf"
++    private const val USER_AUTH_URL = "https://user.auth.xboxlive.com/user/authenticate"
++    private const val XSTS_URL = "https://xsts.auth.xboxlive.com/xsts/authorize"
++    private const val GSSV_LOGIN_URL = "https://xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user"
++    private const val GSSV_RELYING_PARTY = "http://gssv.xboxlive.com/"
++    private const val OFFERING_ID = "xgpuweb"
++
++    private const val PREFS = "opennow_xcloud"
++    private const val KEY_PREFIX = "auth_"
++    private const val K_LIVE = "auth_live_token"
++    private const val K_LIVE_EXP = "auth_live_expires"
++    private const val K_LIVE_REFRESH = "auth_live_refresh"
++    private const val K_USER = "auth_user_token"
++    private const val K_USER_EXP = "auth_user_expires"
++    private const val K_USER_HASH = "auth_user_hash"
++    private const val K_XSTS = "auth_xsts_token"
++    private const val K_XSTS_EXP = "auth_xsts_expires"
++    private const val K_GS = "auth_gs_token"
++    private const val K_GS_EXP = "auth_gs_expires"
++    private const val K_GS_BASE = "auth_gs_base_uri"
++    private const val K_GS_REGION = "auth_gs_region"
++
++    /** Token yang tinggal kurang dari ini dianggap sudah habis. */
++    private const val SKEW_MS = 60_000L
++    private const val USER_TOKEN_FALLBACK_TTL_MS = 14L * 24L * 3600L * 1000L
++    private const val XSTS_FALLBACK_TTL_MS = 16L * 3600L * 1000L
++
++    /** Awalan RpsTicket yang dicoba berurutan; Microsoft beda-beda antar jenis token live. */
++    private val RPS_PREFIXES = listOf("t=", "d=", "")
++
++    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
++
++    val http: OkHttpClient by lazy {
++        OkHttpClient.Builder()
++            .connectTimeout(15, TimeUnit.SECONDS)
++            .readTimeout(30, TimeUnit.SECONDS)
++            .writeTimeout(30, TimeUnit.SECONDS)
++            .build()
++    }
++
++    // ---------------------------------------------------------------- OAuth2 redirect
++
++    fun authorizeUrl(state: String): String = AUTHORIZE_URL + "?" + listOf(
++        "client_id" to CLIENT_ID,
++        "response_type" to "token",
++        "display" to "touch",
++        "scope" to SCOPE,
++        "redirect_uri" to REDIRECT_URI,
++        "locale" to "en",
++        "state" to state,
++    ).joinToString("&") { (key, value) -> "$key=${URLEncoder.encode(value, "UTF-8")}" }
++
++    /** True hanya untuk redirect desktop.srf persis; halaman login lain tidak pernah dicegat. */
++    fun isLiveRedirect(url: String): Boolean {
++        if (!url.startsWith(REDIRECT_URI)) return false
++        val rest = url.substring(REDIRECT_URI.length)
++        return rest.isEmpty() || rest[0] == '#' || rest[0] == '?'
++    }
++
++    /** Membaca token dari fragment (atau query) redirect. Melempar [XcloudAuthException] bila ditolak atau tidak valid. */
++    fun parseLiveRedirect(url: String, expectedState: String?, nowMs: Long = System.currentTimeMillis()): XcloudLiveToken {
++        val fragment = url.substringAfter('#', "")
++        val raw = if (fragment.isNotEmpty()) fragment else url.substringAfter('?', "").substringBefore('#')
++        val params = raw.split('&').filter { it.isNotEmpty() }.associate { part ->
++            URLDecoder.decode(part.substringBefore('='), "UTF-8") to URLDecoder.decode(part.substringAfter('=', ""), "UTF-8")
++        }
++        params["error"]?.let { code ->
++            throw XcloudAuthException("Login ditolak: ${params["error_description"] ?: code}", "oauth")
++        }
++        val returnedState = params["state"]
++        if (expectedState != null && returnedState != null && returnedState != expectedState) {
++            throw XcloudAuthException("Parameter state OAuth tidak cocok, login dibatalkan", "oauth")
++        }
++        val token = params["access_token"]?.takeIf { it.isNotBlank() }
++            ?: throw XcloudAuthException("Redirect login tidak berisi access_token", "oauth")
++        val ttlSeconds = params["expires_in"]?.toLongOrNull() ?: 3600L
++        return XcloudLiveToken(token, nowMs + ttlSeconds * 1000L, params["refresh_token"]?.takeIf { it.isNotBlank() })
++    }
++
++    // ---------------------------------------------------------------- status dan penyimpanan
++
++    private fun prefs(context: Context): SharedPreferences =
++        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++
++    /** Ada kredensial xCloud native yang belum habis (token live, user, XSTS, atau gsToken). */
++    fun isSignedIn(context: Context): Boolean {
++        val p = prefs(context)
++        val now = System.currentTimeMillis()
++        return listOf(K_GS to K_GS_EXP, K_XSTS to K_XSTS_EXP, K_USER to K_USER_EXP, K_LIVE to K_LIVE_EXP).any { (token, exp) ->
++            !p.getString(token, null).isNullOrEmpty() && p.getLong(exp, 0L) - now > SKEW_MS
++        }
++    }
++
++    /** Region dan sisa umur gsToken untuk ditampilkan di Settings; null bila belum ada sesi GSSV. */
++    fun storedGsSession(context: Context): XcloudGsSession? = readGs(prefs(context))
++
++    private fun readGs(p: SharedPreferences): XcloudGsSession? {
++        val token = p.getString(K_GS, null)?.takeIf { it.isNotEmpty() } ?: return null
++        val base = p.getString(K_GS_BASE, null)?.takeIf { it.isNotEmpty() } ?: return null
++        return XcloudGsSession(token, base, p.getString(K_GS_REGION, null) ?: REGION, p.getLong(K_GS_EXP, 0L))
++    }
++
++    /** Hapus semua token native. Cache katalog di file prefs yang sama tidak ikut terhapus. */
++    fun signOut(context: Context) {
++        val p = prefs(context)
++        val editor = p.edit()
++        p.all.keys.filter { it.startsWith(KEY_PREFIX) }.forEach { editor.remove(it) }
++        editor.apply()
++        runCatching {
++            val manager = CookieManager.getInstance()
++            listOf("https://login.live.com", "https://account.live.com").forEach { host ->
++                manager.getCookie(host).orEmpty().split(';')
++                    .map { it.substringBefore('=').trim() }
++                    .filter { it.isNotEmpty() }
++                    .forEach { name -> manager.setCookie(host, "$name=; Max-Age=0; Path=/") }
++            }
++            manager.flush()
++        }
++    }
++
++    fun launchLogin(context: Context) {
++        val intent = Intent(context, XcloudLoginActivity::class.java)
++        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++        runCatching { context.startActivity(intent) }
++    }
++
++    // ---------------------------------------------------------------- rantai token
++
++    /** Dipanggil setelah redirect OAuth ditangkap: simpan token live, lalu tukar sampai gsToken. */
++    suspend fun completeSignIn(context: Context, live: XcloudLiveToken): XcloudGsSession = withContext(Dispatchers.IO) {
++        val p = prefs(context)
++        p.edit()
++            .putString(K_LIVE, live.accessToken)
++            .putLong(K_LIVE_EXP, live.expiresAtMs)
++            .putString(K_LIVE_REFRESH, live.refreshToken)
++            .apply()
++        fromLive(p, live.accessToken)
++    }
++
++    /**
++     * gsToken yang masih berlaku, atau diperbarui dari token tersimpan yang paling dekat ke hasil
++     * (XSTS, lalu user, lalu live). Bila semuanya habis: [XcloudAuthException] dengan step "session",
++     * dan pemanggil perlu membuka [launchLogin] lagi.
++     */
++    suspend fun ensureGsSession(context: Context): XcloudGsSession = withContext(Dispatchers.IO) {
++        val p = prefs(context)
++        val now = System.currentTimeMillis()
++        fun valid(token: String, exp: String): String? =
++            p.getString(token, null)?.takeIf { it.isNotEmpty() && p.getLong(exp, 0L) - now > SKEW_MS }
++
++        readGs(p)?.takeIf { it.expiresAtMs - now > SKEW_MS }?.let { return@withContext it }
++        valid(K_XSTS, K_XSTS_EXP)?.let { return@withContext fromXsts(p, it) }
++        valid(K_USER, K_USER_EXP)?.let { return@withContext fromUser(p, it) }
++        valid(K_LIVE, K_LIVE_EXP)?.let { return@withContext fromLive(p, it) }
++        throw XcloudAuthException("Sesi xCloud sudah habis, login ulang dulu", "session")
++    }
++
++    private fun fromLive(p: SharedPreferences, liveToken: String): XcloudGsSession {
++        val user = requestUserToken(liveToken)
++        p.edit().putString(K_USER, user.token).putLong(K_USER_EXP, user.expiresAtMs).putString(K_USER_HASH, user.userHash).apply()
++        return fromUser(p, user.token)
++    }
++
++    private fun fromUser(p: SharedPreferences, userToken: String): XcloudGsSession {
++        val xsts = requestXsts(userToken)
++        p.edit().putString(K_XSTS, xsts.token).putLong(K_XSTS_EXP, xsts.expiresAtMs).apply()
++        return fromXsts(p, xsts.token)
++    }
++
++    private fun fromXsts(p: SharedPreferences, xstsToken: String): XcloudGsSession {
++        val gs = requestGsLogin(xstsToken)
++        p.edit()
++            .putString(K_GS, gs.gsToken)
++            .putString(K_GS_BASE, gs.baseUri)
++            .putString(K_GS_REGION, gs.region)
++            .putLong(K_GS_EXP, gs.expiresAtMs)
++            .apply()
++        return gs
++    }
++
++    private class Stamped(val token: String, val userHash: String?, val expiresAtMs: Long)
++
++    private fun requestUserToken(liveToken: String): Stamped {
++        var last: XcloudAuthException? = null
++        for (prefix in RPS_PREFIXES) {
++            val properties = JSONObject()
++                .put("AuthMethod", "RPS")
++                .put("SiteName", "user.auth.xboxlive.com")
++                .put("RpsTicket", prefix + liveToken)
++            val body = JSONObject()
++                .put("RelyingParty", "http://auth.xboxlive.com")
++                .put("TokenType", "JWT")
++                .put("Properties", properties)
++            try {
++                val json = postJson(USER_AUTH_URL, body, "user-token", mapOf("x-xbl-contract-version" to "1"))
++                return parseStamped(json, "user-token", USER_TOKEN_FALLBACK_TTL_MS)
++            } catch (error: XcloudAuthException) {
++                // 400/401 berarti bentuk ticket ditolak; coba awalan berikutnya. Selain itu berhenti.
++                if (error.httpCode != 400 && error.httpCode != 401) throw error
++                last = error
++            }
++        }
++        throw last ?: XcloudAuthException("User token gagal", "user-token")
++    }
++
++    private fun requestXsts(userToken: String): Stamped {
++        val properties = JSONObject()
++            .put("UserTokens", JSONArray().put(userToken))
++            .put("SandboxId", "RETAIL")
++        val body = JSONObject()
++            .put("RelyingParty", GSSV_RELYING_PARTY)
++            .put("TokenType", "JWT")
++            .put("Properties", properties)
++        val json = postJson(XSTS_URL, body, "xsts", mapOf("x-xbl-contract-version" to "1"))
++        return parseStamped(json, "xsts", XSTS_FALLBACK_TTL_MS)
++    }
++
++    private fun requestGsLogin(xstsToken: String): XcloudGsSession {
++        val body = JSONObject().put("token", xstsToken).put("offeringId", OFFERING_ID)
++        val json = postJson(
++            GSSV_LOGIN_URL,
++            body,
++            "gssv-login",
++            mapOf("X-Forwarded-For" to FORWARDED_FOR, "x-gssv-client" to "XboxComBrowser"),
++        )
++        val gsToken = json.stringOrNull("gsToken")
++            ?: throw XcloudAuthException("Respons login GSSV tidak berisi gsToken", "gssv-login")
++        val names = mutableListOf<String>()
++        var baseUri: String? = null
++        val regions = json.optJSONObject("offeringSettings")?.optJSONArray("regions")
++        if (regions != null) {
++            for (index in 0 until regions.length()) {
++                val region = regions.optJSONObject(index) ?: continue
++                val name = region.optString("name")
++                names += name
++                if (name == REGION && baseUri == null) {
++                    baseUri = region.stringOrNull("baseUri")?.trimEnd('/')?.takeIf { it.startsWith("https://") }
++                }
++            }
++        }
++        val resolvedBase = baseUri ?: throw XcloudAuthException(
++            "Region $REGION tidak ditawarkan server (tersedia: ${names.joinToString().ifEmpty { "kosong" }})",
++            "gssv-login",
++        )
++        val ttlSeconds = json.optLong("durationInSeconds", 14_400L)
++        return XcloudGsSession(gsToken, resolvedBase, REGION, System.currentTimeMillis() + ttlSeconds * 1000L)
++    }
++
++    private fun parseStamped(json: JSONObject, step: String, fallbackTtlMs: Long): Stamped {
++        val token = json.stringOrNull("Token") ?: throw XcloudAuthException("Respons $step tidak berisi Token", step)
++        val hash = json.optJSONObject("DisplayClaims")?.optJSONArray("xui")?.optJSONObject(0)?.stringOrNull("uhs")
++        val expires = parseIsoMs(json.stringOrNull("NotAfter")) ?: (System.currentTimeMillis() + fallbackTtlMs)
++        return Stamped(token, hash, expires)
++    }
++
++    private fun postJson(url: String, body: JSONObject, step: String, headers: Map<String, String>): JSONObject {
++        val builder = Request.Builder().url(url)
++            .header("Accept", "application/json")
++            .header("User-Agent", Xcloud.USER_AGENT)
++        headers.forEach { (name, value) -> builder.header(name, value) }
++        builder.post(body.toString().toRequestBody(JSON_MEDIA))
++        val (code, text) = try {
++            http.newCall(builder.build()).execute().use { response -> response.code to response.body.string() }
++        } catch (error: IOException) {
++            throw XcloudAuthException("[$step] koneksi gagal: ${error.message}", step, null, error)
++        }
++        if (code !in 200..299) throw httpError(step, code, text)
++        return try {
++            JSONObject(text)
++        } catch (error: JSONException) {
++            throw XcloudAuthException("[$step] respons bukan JSON", step, code, error)
++        }
++    }
++
++    private fun httpError(step: String, code: Int, text: String): XcloudAuthException {
++        val xerr = runCatching { JSONObject(text).optLong("XErr", 0L) }.getOrDefault(0L)
++        val reason = when (xerr) {
++            2148916233L -> "akun Microsoft ini belum punya profil Xbox"
++            2148916235L -> "Xbox Live tidak tersedia di negara akun ini"
++            2148916236L, 2148916237L -> "akun butuh verifikasi dewasa"
++            2148916238L -> "akun anak harus masuk keluarga Microsoft dulu"
++            0L -> if (code == 401 || code == 403) "token ditolak server" else "server menolak permintaan"
++            else -> "kode XErr $xerr"
++        }
++        return XcloudAuthException("[$step] $reason (HTTP $code)", step, code)
++    }
++
++    private fun parseIsoMs(text: String?): Long? {
++        if (text.isNullOrBlank()) return null
++        val trimmed = text.trim().replace(Regex("\\.\\d+"), "").removeSuffix("Z")
++        return try {
++            val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
++            format.parse(trimmed)?.time
++        } catch (_: ParseException) {
++            null
++        }
++    }
++}
++
++/** org.json mengembalikan teks "null" untuk nilai JSON null; helper ini memperlakukannya sebagai tidak ada. */
++internal fun JSONObject.stringOrNull(name: String): String? =
++    if (isNull(name)) null else optString(name).takeIf { it.isNotEmpty() }
++
++/**
++ * WebView login yang satu-satunya tugasnya menangkap redirect token OAuth2 dari login.live.com. Token tidak
++ * lewat Intent: langsung ditukar di sini lewat [XcloudAuth.completeSignIn].
++ */
++class XcloudLoginActivity : ComponentActivity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        setContent {
++            MaterialTheme {
++                XcloudLoginScreen { signedIn ->
++                    setResult(if (signedIn) Activity.RESULT_OK else Activity.RESULT_CANCELED)
++                    finish()
++                }
++            }
++        }
++    }
++}
++
++@SuppressLint("SetJavaScriptEnabled")
++@Composable
++private fun XcloudLoginScreen(onDone: (Boolean) -> Unit) {
++    val context = LocalContext.current
++    val scope = rememberCoroutineScope()
++    val state = remember { UUID.randomUUID().toString() }
++    val handled = remember { AtomicBoolean(false) }
++    var status by remember { mutableStateOf<String?>(null) }
++    var failed by remember { mutableStateOf(false) }
++
++    val onRedirect: (String) -> Unit = { url ->
++        if (handled.compareAndSet(false, true)) {
++            failed = false
++            status = "Menukar token Xbox, tunggu sebentar"
++            scope.launch {
++                try {
++                    val live = XcloudAuth.parseLiveRedirect(url, state)
++                    XcloudAuth.completeSignIn(context, live)
++                    onDone(true)
++                } catch (error: CancellationException) {
++                    throw error
++                } catch (error: Exception) {
++                    failed = true
++                    status = error.message ?: "Login xCloud gagal"
++                }
++            }
++        }
++    }
++
++    val webView = remember {
++        WebView(context).apply {
++            setBackgroundColor(android.graphics.Color.BLACK)
++            settings.javaScriptEnabled = true
++            settings.domStorageEnabled = true
++            CookieManager.getInstance().setAcceptCookie(true)
++            webViewClient = object : WebViewClient() {
++                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
++                    val url = request.url.toString()
++                    if (!XcloudAuth.isLiveRedirect(url)) return false
++                    onRedirect(url)
++                    return true
++                }
++
++                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
++                    if (url != null && XcloudAuth.isLiveRedirect(url)) {
++                        view.stopLoading()
++                        onRedirect(url)
++                    }
++                }
++            }
++        }
++    }
++
++    DisposableEffect(webView) {
++        webView.loadUrl(XcloudAuth.authorizeUrl(state))
++        onDispose { webView.destroy() }
++    }
++    BackHandler { onDone(false) }
++
++    Box(Modifier.fillMaxSize().background(Color.Black)) {
++        AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
++        val message = status
++        if (message != null) {
++            Column(
++                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.92f)).padding(24.dp),
++                verticalArrangement = Arrangement.Center,
++                horizontalAlignment = Alignment.CenterHorizontally,
++            ) {
++                if (!failed) CircularProgressIndicator(color = Color.White)
++                Text(message, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 16.dp))
++                if (failed) {
++                    Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
++                        Button(onClick = {
++                            handled.set(false)
++                            failed = false
++                            status = null
++                            webView.loadUrl(XcloudAuth.authorizeUrl(state))
++                        }) { Text("Coba lagi") }
++                        Button(onClick = { onDone(false) }) { Text("Tutup") }
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+new file mode 100644
+index 0000000..bd5751e
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -0,0 +1,398 @@
++package com.opencloudgaming.opennow
++
++import android.content.Context
++import android.os.SystemClock
++import java.io.IOException
++import java.util.TimeZone
++import kotlin.coroutines.resume
++import kotlin.coroutines.resumeWithException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.channels.Channel
++import kotlinx.coroutines.channels.ReceiveChannel
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.suspendCancellableCoroutine
++import kotlinx.coroutines.withContext
++import okhttp3.MediaType.Companion.toMediaType
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.RequestBody.Companion.toRequestBody
++import org.json.JSONArray
++import org.json.JSONObject
++import org.webrtc.DataChannel
++import org.webrtc.IceCandidate
++import org.webrtc.MediaConstraints
++import org.webrtc.MediaStream
++import org.webrtc.MediaStreamTrack
++import org.webrtc.PeerConnection
++import org.webrtc.PeerConnectionFactory
++import org.webrtc.RtpReceiver
++import org.webrtc.RtpTransceiver
++import org.webrtc.SessionDescription
++
++/** Gagal bicara dengan server sesi xCloud. [httpCode] terisi bila server membalas dengan status error. */
++internal class XcloudSessionException(
++    message: String,
++    val httpCode: Int? = null,
++    cause: Throwable? = null,
++) : IOException(message, cause)
++
++internal data class XcloudSession(val sessionId: String, val sessionPath: String, val state: String)
++
++internal data class XcloudIceCandidate(val candidate: String, val sdpMid: String?, val sdpMLineIndex: Int)
++
++/**
++ * Sisi WebRTC dari negosiasi. [XcloudSessionClient] hanya mengurus signaling HTTP; peer yang membuat offer dan
++ * menampung kandidat bisa diganti (tes atau pemutar tahap berikutnya) tanpa mengubah klien.
++ */
++internal interface XcloudPeer {
++    /** Kandidat ICE lokal yang baru terkumpul; klien yang menguras dan mengirimnya ke server. */
++    val localCandidates: ReceiveChannel<XcloudIceCandidate>
++    val iceConnected: Boolean
++    suspend fun createOffer(): String
++    suspend fun setRemoteAnswer(sdp: String)
++    fun addRemoteCandidate(candidate: XcloudIceCandidate)
++    fun close()
++}
++
++/**
++ * Klien sesi xCloud untuk satu region (baseUri dari [XcloudGsSession]):
++ *
++ *   POST {base}/v5/sessions/cloud/play          -> sessionId, sessionPath
++ *   GET  {base}{sessionPath}/state              -> polling sampai Provisioned
++ *   POST/GET {base}{sessionPath}/sdp            -> kirim offer, ambil answer
++ *   POST/GET {base}{sessionPath}/ice            -> tukar kandidat ICE
++ *   DELETE {base}{sessionPath}                  -> hentikan sesi
++ *
++ * Bentuk body mengikuti klien web xbox.com/play dan implementasi komunitas, dan belum dites ke server
++ * sungguhan dari lingkungan ini. Kalau ada langkah yang ditolak, pesan error menyebut langkah dan kode HTTP-nya.
++ */
++internal class XcloudSessionClient(
++    private val gs: XcloudGsSession,
++    private val http: OkHttpClient = XcloudAuth.http,
++) {
++    private class Reply(val code: Int, val text: String) {
++        fun json(step: String): JSONObject = try {
++            JSONObject(text)
++        } catch (error: org.json.JSONException) {
++            throw XcloudSessionException("[$step] respons bukan JSON", code, error)
++        }
++    }
++
++    /** Membuat sesi streaming untuk [titleId] (id numerik judul, bukan product id katalog). */
++    suspend fun startPlay(titleId: String, locale: String = "en-US"): XcloudSession {
++        val offsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
++        val settings = JSONObject()
++            .put("nanoVersion", "V3;WebrtcTransport.dll")
++            .put("enableTextToSpeech", false)
++            .put("highContrast", 0)
++            .put("locale", locale)
++            .put("useIceConnection", false)
++            .put("timezoneOffsetMinutes", offsetMinutes)
++            .put("sdkType", "web")
++            .put("osName", "windows")
++        val body = JSONObject()
++            .put("clientSessionId", "")
++            .put("titleId", titleId)
++            .put("systemUpdateGroup", "")
++            .put("settings", settings)
++            .put("serverId", "")
++            .put("fallbackRegionNames", JSONArray())
++        val reply = request("POST", "/v5/sessions/cloud/play", body.toString(), "play")
++        val json = reply.json("play")
++        val id = json.stringOrNull("sessionId")
++            ?: throw XcloudSessionException("[play] respons tidak berisi sessionId", reply.code)
++        val path = json.stringOrNull("sessionPath") ?: "/v5/sessions/cloud/$id"
++        return XcloudSession(id, if (path.startsWith("/")) path else "/$path", json.stringOrNull("state").orEmpty())
++    }
++
++    /**
++     * Polling GET .../state sekali per detik sampai server siap (Provisioned atau ReadyToConnect).
++     * [onState] dipanggil tiap state berubah, misalnya untuk menampilkan antrean. Mengembalikan state akhir.
++     */
++    suspend fun awaitReady(
++        session: XcloudSession,
++        timeoutMs: Long = 180_000L,
++        onState: (String) -> Unit = {},
++    ): String {
++        val deadline = SystemClock.elapsedRealtime() + timeoutMs
++        var last = session.state
++        while (true) {
++            val json = request("GET", "${session.sessionPath}/state", null, "state").json("state")
++            val state = json.stringOrNull("state").orEmpty()
++            if (state != last) {
++                last = state
++                onState(state)
++            }
++            val errorCode = json.optJSONObject("errorDetails")?.stringOrNull("code")
++            if (state in FAILED_STATES || errorCode != null) {
++                val detail = json.optJSONObject("errorDetails")?.stringOrNull("message")
++                throw XcloudSessionException("[state] sesi gagal: ${detail ?: errorCode ?: state}")
++            }
++            if (state in READY_STATES) return state
++            if (SystemClock.elapsedRealtime() > deadline) {
++                throw XcloudSessionException("[state] server tidak siap dalam ${timeoutMs / 1000} detik (terakhir: ${last.ifEmpty { "kosong" }})")
++            }
++            delay(1000)
++        }
++    }
++
++    /** Offer -> answer -> pertukaran ICE sampai [XcloudPeer.iceConnected] atau waktu habis. */
++    suspend fun negotiate(session: XcloudSession, peer: XcloudPeer, timeoutMs: Long = 45_000L) {
++        val offer = peer.createOffer()
++        val configuration = JSONObject()
++            .put("containerizeAudio", false)
++            .put("chat", versionRange(1, 1))
++            .put("control", versionRange(1, 3))
++            .put("input", versionRange(1, 9))
++            .put("message", versionRange(1, 1))
++        val offerBody = JSONObject()
++            .put("messageType", "offer")
++            .put("sdp", offer)
++            .put("configuration", configuration)
++        request("POST", "${session.sessionPath}/sdp", offerBody.toString(), "sdp-offer")
++
++        val exchange = pollExchange("${session.sessionPath}/sdp", "sdp-answer", timeoutMs)
++        val answer = runCatching { JSONObject(exchange).stringOrNull("sdp") }.getOrNull()
++            ?: exchange.takeIf { it.startsWith("v=0") }
++            ?: throw XcloudSessionException("[sdp-answer] jawaban server tidak berisi SDP")
++        peer.setRemoteAnswer(answer)
++
++        exchangeIce(session, peer, timeoutMs)
++    }
++
++    /** Hentikan sesi di server. Galat diabaikan: sesi yang sudah mati bukan masalah saat keluar. */
++    suspend fun stop(session: XcloudSession) {
++        withContext(Dispatchers.IO) {
++            runCatching { execute("DELETE", session.sessionPath, null) }
++        }
++    }
++
++    private suspend fun exchangeIce(session: XcloudSession, peer: XcloudPeer, timeoutMs: Long) {
++        val path = "${session.sessionPath}/ice"
++        val deadline = SystemClock.elapsedRealtime() + timeoutMs
++        val seen = HashSet<String>()
++        while (!peer.iceConnected) {
++            val batch = ArrayList<XcloudIceCandidate>()
++            while (true) {
++                batch += peer.localCandidates.tryReceive().getOrNull() ?: break
++            }
++            if (batch.isNotEmpty()) {
++                val array = JSONArray()
++                batch.forEach { local ->
++                    array.put(
++                        JSONObject()
++                            .put("candidate", if (local.candidate.startsWith("a=")) local.candidate else "a=${local.candidate}")
++                            .put("sdpMLineIndex", local.sdpMLineIndex.toString())
++                            .put("sdpMid", local.sdpMid ?: "0"),
++                    )
++                }
++                request("POST", path, array.toString(), "ice-send")
++            }
++
++            val reply = withContext(Dispatchers.IO) { execute("GET", path, null) }
++            if (reply.code == 200) {
++                val exchange = runCatching { reply.json("ice-receive").stringOrNull("exchangeResponse") }.getOrNull()
++                parseRemoteCandidates(exchange).forEach { remote ->
++                    if (seen.add(remote.candidate)) peer.addRemoteCandidate(remote)
++                }
++            } else if (reply.code != 202 && reply.code != 204) {
++                throw XcloudSessionException("[ice-receive] HTTP ${reply.code}", reply.code)
++            }
++
++            if (peer.iceConnected) break
++            if (SystemClock.elapsedRealtime() > deadline) {
++                throw XcloudSessionException("[ice] koneksi WebRTC belum tersambung dalam ${timeoutMs / 1000} detik")
++            }
++            delay(500)
++        }
++    }
++
++    private fun parseRemoteCandidates(exchange: String?): List<XcloudIceCandidate> {
++        if (exchange.isNullOrBlank()) return emptyList()
++        val array = runCatching { JSONArray(exchange) }.getOrNull() ?: return emptyList()
++        val result = ArrayList<XcloudIceCandidate>()
++        for (index in 0 until array.length()) {
++            val item = array.optJSONObject(index) ?: continue
++            val raw = item.stringOrNull("candidate")?.removePrefix("a=") ?: continue
++            if (!raw.startsWith("candidate:")) continue // a=end-of-candidates dan sejenisnya
++            val lineIndex = item.opt("sdpMLineIndex")?.toString()?.toIntOrNull() ?: 0
++            result += XcloudIceCandidate(raw, item.stringOrNull("sdpMid"), lineIndex)
++        }
++        return result
++    }
++
++    /** GET berulang sampai 200 dengan isi exchangeResponse; 202/204 berarti server belum punya jawaban. */
++    private suspend fun pollExchange(path: String, step: String, timeoutMs: Long): String {
++        val deadline = SystemClock.elapsedRealtime() + timeoutMs
++        while (true) {
++            val reply = withContext(Dispatchers.IO) { execute("GET", path, null) }
++            if (reply.code == 200) {
++                reply.json(step).stringOrNull("exchangeResponse")?.let { return it }
++            } else if (reply.code != 202 && reply.code != 204) {
++                throw XcloudSessionException("[$step] HTTP ${reply.code}", reply.code)
++            }
++            if (SystemClock.elapsedRealtime() > deadline) {
++                throw XcloudSessionException("[$step] tidak ada jawaban dari server dalam ${timeoutMs / 1000} detik")
++            }
++            delay(500)
++        }
++    }
++
++    private fun versionRange(min: Int, max: Int) = JSONObject().put("minVersion", min).put("maxVersion", max)
++
++    /** Seperti [execute] di IO dispatcher, tetapi status non-2xx menjadi [XcloudSessionException]. */
++    private suspend fun request(method: String, path: String, body: String?, step: String): Reply {
++        val reply = withContext(Dispatchers.IO) { execute(method, path, body) }
++        if (reply.code !in 200..299) {
++            val hint = if (reply.code == 401 || reply.code == 403) " (gsToken ditolak, mungkin kedaluwarsa)" else ""
++            throw XcloudSessionException("[$step] HTTP ${reply.code}$hint", reply.code)
++        }
++        return reply
++    }
++
++    private fun execute(method: String, path: String, body: String?): Reply {
++        val builder = Request.Builder().url(gs.baseUri + path)
++            .header("Authorization", "Bearer ${gs.gsToken}")
++            .header("x-gssv-client", "XboxComBrowser")
++            .header("Accept", "application/json")
++            .header("User-Agent", Xcloud.USER_AGENT)
++        val httpRequest = when (method) {
++            "GET" -> builder.get()
++            "DELETE" -> builder.delete()
++            else -> builder.method(method, (body ?: "").toRequestBody(JSON_MEDIA))
++        }.build()
++        return try {
++            http.newCall(httpRequest).execute().use { response -> Reply(response.code, response.body.string()) }
++        } catch (error: IOException) {
++            throw XcloudSessionException("koneksi ke ${gs.region} gagal: ${error.message}", null, error)
++        }
++    }
++
++    private companion object {
++        val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
++        val READY_STATES = setOf("Provisioned", "ReadyToConnect")
++        val FAILED_STATES = setOf("Failed", "Cancelled", "Error", "Closed", "Expired")
++    }
++}
++
++/**
++ * Peer WebRTC dasar untuk [XcloudSessionClient.negotiate]: hanya offer, data channel xCloud, dan penampung ICE.
++ * Belum ada renderer video/audio maupun pengiriman input; itu tahap pemutar berikutnya.
++ */
++internal class XcloudWebRtcPeer(context: Context) : XcloudPeer {
++    private val candidates = Channel<XcloudIceCandidate>(Channel.UNLIMITED)
++
++    @Volatile
++    private var connected = false
++
++    override val localCandidates: ReceiveChannel<XcloudIceCandidate> get() = candidates
++    override val iceConnected: Boolean get() = connected
++
++    private val factory: PeerConnectionFactory
++    private val connection: PeerConnection
++    private val channels = ArrayList<DataChannel>()
++
++    init {
++        WebRtcRuntime.ensureInitialized(context)
++        factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
++        val iceServers = listOf(
++            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
++            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
++        )
++        val config = PeerConnection.RTCConfiguration(iceServers).apply {
++            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
++            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
++            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
++            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
++        }
++        connection = factory.createPeerConnection(config, object : PeerConnection.Observer {
++            override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
++            override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
++                connected = state == PeerConnection.IceConnectionState.CONNECTED ||
++                    state == PeerConnection.IceConnectionState.COMPLETED
++            }
++            override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
++            override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) = Unit
++            override fun onIceCandidate(candidate: IceCandidate?) {
++                if (candidate != null) {
++                    candidates.trySend(XcloudIceCandidate(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex))
++                }
++            }
++            override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
++            override fun onAddStream(stream: MediaStream?) = Unit
++            override fun onRemoveStream(stream: MediaStream?) = Unit
++            override fun onDataChannel(channel: DataChannel?) = Unit
++            override fun onRenegotiationNeeded() = Unit
++            override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) = Unit
++            override fun onTrack(transceiver: RtpTransceiver?) = Unit
++        }) ?: error("Gagal membuat PeerConnection")
++
++        // Transceiver terima-saja supaya offer berisi video dan audio, lalu data channel yang dipakai klien web xCloud.
++        val receiveOnly = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
++        connection.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, receiveOnly)
++        connection.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, receiveOnly)
++        openChannel("input", "1.0")
++        openChannel("chat", "chatV1")
++        openChannel("control", "controlV1")
++        openChannel("message", "messageV1")
++    }
++
++    private fun openChannel(label: String, protocolName: String) {
++        val init = DataChannel.Init().apply {
++            ordered = true
++            protocol = protocolName
++        }
++        connection.createDataChannel(label, init)?.let { channels += it }
++    }
++
++    override suspend fun createOffer(): String = suspendCancellableCoroutine { continuation ->
++        connection.createOffer(object : SimpleSdpObserver() {
++            override fun onCreateSuccess(description: SessionDescription?) {
++                if (description == null) {
++                    continuation.resumeWithException(IllegalStateException("Offer WebRTC kosong"))
++                    return
++                }
++                connection.setLocalDescription(object : SimpleSdpObserver() {
++                    override fun onSetSuccess() {
++                        continuation.resume(description.description)
++                    }
++
++                    override fun onSetFailure(error: String?) {
++                        continuation.resumeWithException(IllegalStateException("setLocalDescription gagal: $error"))
++                    }
++                }, description)
++            }
++
++            override fun onCreateFailure(error: String?) {
++                continuation.resumeWithException(IllegalStateException("createOffer gagal: $error"))
++            }
++        }, MediaConstraints())
++    }
++
++    override suspend fun setRemoteAnswer(sdp: String) {
++        suspendCancellableCoroutine<Unit> { continuation ->
++            connection.setRemoteDescription(object : SimpleSdpObserver() {
++                override fun onSetSuccess() {
++                    continuation.resume(Unit)
++                }
++
++                override fun onSetFailure(error: String?) {
++                    continuation.resumeWithException(IllegalStateException("setRemoteDescription gagal: $error"))
++                }
++            }, SessionDescription(SessionDescription.Type.ANSWER, sdp))
++        }
++    }
++
++    override fun addRemoteCandidate(candidate: XcloudIceCandidate) {
++        // MID null membuat JNI WebRTC abort; string kosong tetap merutekan lewat indeks m-line.
++        connection.addIceCandidate(IceCandidate(candidate.sdpMid ?: "", candidate.sdpMLineIndex, candidate.candidate))
++    }
++
++    override fun close() {
++        candidates.close()
++        channels.forEach { runCatching { it.close() } }
++        runCatching { connection.close() }
++        runCatching { connection.dispose() }
++        runCatching { factory.dispose() }
++    }
++}
