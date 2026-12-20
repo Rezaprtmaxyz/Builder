@@ -1,0 +1,475 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index 4588861..90dc006 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -667,12 +667,7 @@ private class XcloudNativeSession(private val context: Context) {
+         session = null
+     }
+ 
+-    private fun statusText(state: String): String = when (state) {
+-        "Provisioning", "New" -> "Menyiapkan server xCloud..."
+-        "WaitingForResources", "Queued" -> "Menunggu antrean server..."
+-        "ReadyToConnect", "Provisioned" -> "Server siap, menyambung..."
+-        else -> if (state.isEmpty()) "Menyiapkan server xCloud..." else "Status server: $state"
+-    }
++    private fun statusText(state: String): String = xcloudStatusText(state)
+ }
+ 
+ private fun xcloudFailure(error: Throwable): XcloudNativeState.Failed = when {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index 7dab388..db56cc1 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -161,6 +161,104 @@ internal fun xcloudPlayVariants(): List<XcloudPlayVariant> = listOf(
+     XcloudPlayVariant("uuid+xff", { java.util.UUID.randomUUID().toString() }, mapOf("X-Forwarded-For" to XcloudAuth.FORWARDED_FOR)),
+ )
+ 
++/** Nama header device info yang dikirim klien web xbox.com/play (dan xbox-xcloud-player) di setiap request sesi. */
++internal const val DEVICE_INFO_HEADER = "X-MS-Device-Info"
++
++/**
++ * Isi X-MS-Device-Info: struktur `appInfo.env` + `dev` (hw, os, displayInfo, browser) persis klien web, yaitu
++ * `getDeviceInfo()` di xbox-xcloud-player. Tanpa header ini /play bisa dijawab HTTP 500 InternalError.
++ */
++internal fun xcloudDeviceInfo(): JSONObject {
++    val env = JSONObject()
++        .put("clientAppId", "www.xbox.com")
++        .put("clientAppType", "browser")
++        .put("clientAppVersion", "21.1.98")
++        .put("clientSdkVersion", "8.5.3")
++        .put("httpEnvironment", "prod")
++        .put("sdkInstallId", "")
++    val dev = JSONObject()
++        .put("hw", JSONObject().put("make", "Microsoft").put("model", "unknown").put("sdktype", "web"))
++        .put("os", JSONObject().put("name", "windows").put("ver", "22631.2715").put("platform", "desktop"))
++        .put(
++            "displayInfo",
++            JSONObject()
++                .put("dimensions", JSONObject().put("widthInPixels", 1920).put("heightInPixels", 1080))
++                .put("pixelDensity", JSONObject().put("dpiX", 2).put("dpiY", 2)),
++        )
++        .put("browser", JSONObject().put("browserName", "chrome").put("browserVersion", "125.0"))
++    return JSONObject().put("appInfo", JSONObject().put("env", env)).put("dev", dev)
++}
++
++/**
++ * Semua header request sesi: token, penanda klien, [DEVICE_INFO_HEADER] (JSON ringkas satu baris), Accept, dan
++ * User-Agent. [extra] ditaruh terakhir dan menimpa bila namanya sama (mis. header varian retry /play).
++ */
++internal fun sessionRequestHeaders(gsToken: String, extra: Map<String, String>): Map<String, String> {
++    val headers = LinkedHashMap<String, String>()
++    headers["Authorization"] = "Bearer $gsToken"
++    headers["x-gssv-client"] = "XboxComBrowser"
++    headers[DEVICE_INFO_HEADER] = xcloudDeviceInfo().toString()
++    headers["Accept"] = "application/json"
++    headers["User-Agent"] = Xcloud.USER_AGENT
++    headers.putAll(extra)
++    return headers
++}
++
++/** Hanya "Provisioned" yang boleh lanjut ke POST /sdp. "ReadyToConnect" masih menunggu langkah /connect dari klien. */
++internal fun isReadyForSdp(state: String): Boolean = state == "Provisioned"
++
++private val XCLOUD_FAILED_STATES = setOf("Failed", "Cancelled", "Error", "Closed", "Expired")
++
++/** Berapa lama "ReadyToConnect" ditunggu berpindah sendiri ke Provisioned sebelum dianggap macet tanpa token /connect. */
++internal const val READY_TO_CONNECT_GRACE_MS = 20_000L
++
++/** Batas tunggu minimum untuk sesi yang membawa queueConfig: antrean server bisa jauh lebih lama dari provisioning biasa. */
++internal const val QUEUE_TIMEOUT_MS = 600_000L
++
++internal enum class StateAction { WAIT, SEND_CONNECT, READY, NEEDS_CONNECT_TOKEN, FAILED }
++
++/**
++ * Keputusan satu putaran polling /state, murni supaya bisa dites:
++ * - gagal bila state gagal atau errorDetails.code terisi;
++ * - siap hanya untuk Provisioned;
++ * - ReadyToConnect: kirim /connect sekali bila token tersedia; tanpa token, tunggu [READY_TO_CONNECT_GRACE_MS]
++ *   (server kadang pindah sendiri) lalu lapor macet; selain itu terus menunggu.
++ */
++internal fun decideStateAction(state: String, errorCode: String?, connectSent: Boolean, hasConnectToken: Boolean, readyToConnectForMs: Long): StateAction = when {
++    state in XCLOUD_FAILED_STATES || errorCode != null -> StateAction.FAILED
++    isReadyForSdp(state) -> StateAction.READY
++    state == "ReadyToConnect" && hasConnectToken && !connectSent -> StateAction.SEND_CONNECT
++    state == "ReadyToConnect" && !hasConnectToken && readyToConnectForMs >= READY_TO_CONNECT_GRACE_MS -> StateAction.NEEDS_CONNECT_TOKEN
++    else -> StateAction.WAIT
++}
++
++/** Teks status di layar loading untuk state server; antrean dan provisioning menyebut nama state-nya. */
++internal fun xcloudStatusText(state: String): String = when (state) {
++    "", "New" -> "Menyiapkan server xCloud..."
++    "Provisioning" -> "Menyiapkan server xCloud (Provisioning)..."
++    "WaitingForResources", "Queued" -> "Menunggu antrean server ($state)..."
++    "ReadyToConnect" -> "Menunggu sesi siap (ReadyToConnect)..."
++    "Provisioned" -> "Server siap, menyambung..."
++    else -> "Status server: $state"
++}
++
++/** Daftar nama field (dan sub-field objek) respons /state, mis. `errorDetails{code,message}, state, waitingTimes{...}`. */
++internal fun describeStateFields(json: JSONObject): String = json.keys().asSequence().sorted().joinToString(", ") { key ->
++    val child = json.optJSONObject(key)
++    if (child != null) "$key{${child.keys().asSequence().sorted().joinToString(",")}}" else key
++}
++
++/** Ringkasan respons /state untuk log dan pesan error: daftar field plus JSON yang disamarkan dan dipotong. */
++internal fun summarizeState(json: JSONObject): String =
++    "field: [${describeStateFields(json)}] json: ${redactBody(json.toString(), 300)}"
++
++/** Field `details` judul yang menentukan boleh-tidaknya main: kepemilikan, gratis di store, dan batas durasi sesi. */
++internal fun describeTitleDetails(details: JSONObject?): String {
++    fun field(name: String): String =
++        if (details == null || !details.has(name) || details.isNull(name)) "?" else details.opt(name).toString()
++    return "hasEntitlement=${field("hasEntitlement")} isFreeInStore=${field("isFreeInStore")} maxSessionLengthInSeconds=${field("maxSessionLengthInSeconds")}"
++}
++
+ /** Pencocokan productId ke titleId dari respons GET /v2/titles. Murni JSON, tanpa jaringan, supaya bisa dites. */
+ internal object XcloudTitles {
+     private val PRODUCT_ID = Regex("^[0-9A-Za-z]{12}$")
+@@ -171,7 +269,7 @@ internal object XcloudTitles {
+     /** Title id xCloud berupa angka desimal; kalau masukan sudah begitu, tidak perlu dipetakan lagi. */
+     fun isNumericTitleId(value: String): Boolean = value.isNotEmpty() && value.all { it in '0'..'9' }
+ 
+-    class Lookup(val match: XcloudTitle?, val total: Int, val shape: String)
++    class Lookup(val match: XcloudTitle?, val total: Int, val shape: String, val entitlement: String = "")
+ 
+     fun lookup(json: String, productId: String): Lookup {
+         val root: Any = runCatching { org.json.JSONTokener(json).nextValue() }.getOrNull() ?: return Lookup(null, 0, "respons bukan JSON")
+@@ -182,6 +280,7 @@ internal object XcloudTitles {
+         } ?: return Lookup(null, 0, "tidak ada array results/titles di respons")
+         val wanted = productId.trim()
+         val titleIds = LinkedHashSet<String>()
++        var matchedDetails: JSONObject? = null
+         var via = ""
+         for (index in 0 until items.length()) {
+             val item = items.optJSONObject(index) ?: continue
+@@ -196,14 +295,17 @@ internal object XcloudTitles {
+             val title = item.idOrNull("titleId") ?: details?.idOrNull("titleId")
+                 ?: details?.idOrNull("xboxTitleId") ?: item.idOrNull("xboxTitleId")
+             if (title != null && (products.any { it.equals(wanted, ignoreCase = true) } || title == wanted)) {
+-                if (titleIds.isEmpty()) via = if (title == wanted) "titleId sama" else "productId cocok"
++                if (titleIds.isEmpty()) {
++                    via = if (title == wanted) "titleId sama" else "productId cocok"
++                    matchedDetails = details
++                }
+                 titleIds += title
+             }
+         }
+         val first = titleIds.firstOrNull()
+             ?: return Lookup(null, items.length(), describeShape(items))
+         val note = if (titleIds.size > 1) "$via, ${titleIds.size} kandidat: ${titleIds.joinToString()}" else via
+-        return Lookup(XcloudTitle(first, note), items.length(), "")
++        return Lookup(XcloudTitle(first, note), items.length(), "", describeTitleDetails(matchedDetails))
+     }
+ 
+     /** Bentuk item pertama, supaya struktur /v2/titles yang tak terduga langsung kelihatan di pesan error. */
+@@ -258,7 +360,18 @@ internal interface XcloudPeer {
+ internal class XcloudSessionClient(
+     private val gs: XcloudGsSession,
+     private val http: OkHttpClient = XcloudAuth.http,
++    /**
++     * Pemasok `userToken` untuk POST {sessionPath}/connect, dipanggil hanya saat state ReadyToConnect dan tidak pernah
++     * dilog. Bawaannya null: XcloudAuth belum menyimpan token jenis itu (hanya token live, user, XSTS, dan gsToken).
++     */
++    private val connectToken: () -> String? = { null },
+ ) {
++    @Volatile
++    private var lastState: String? = null
++
++    @Volatile
++    private var lastStateInfo: String? = null
++
+     private class Reply(val code: Int, val text: String, val xErr: String? = null, val cv: String? = null) {
+         fun json(step: String): JSONObject = try {
+             JSONObject(text)
+@@ -317,39 +430,87 @@ internal class XcloudSessionClient(
+     }
+ 
+     /**
+-     * Polling GET .../state sekali per detik sampai server siap (Provisioned atau ReadyToConnect).
+-     * [onState] dipanggil tiap state berubah, misalnya untuk menampilkan antrean. Mengembalikan state akhir.
++     * Polling GET .../state sekali per detik sampai state == "Provisioned" (lihat [isReadyForSdp]); hanya itu yang
++     * boleh lanjut ke /sdp. WaitingForResources, Provisioning, dan ReadyToConnect terus ditunggu. ReadyToConnect
++     * memicu POST /connect bila [connectToken] menyediakan token; tanpa token, setelah [READY_TO_CONNECT_GRACE_MS]
++     * dilempar diagnostik (tanpa menembak /sdp). Sesi ber-queueConfig mendapat batas tunggu minimal [QUEUE_TIMEOUT_MS].
++     * [onState] dipanggil tiap state berubah. Mengembalikan "Provisioned".
+      */
+     suspend fun awaitReady(
+         session: XcloudSession,
+         timeoutMs: Long = 180_000L,
+         onState: (String) -> Unit = {},
+     ): String {
+-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
++        val budgetMs = if (session.hasQueueConfig) maxOf(timeoutMs, QUEUE_TIMEOUT_MS) else timeoutMs
++        val deadline = SystemClock.elapsedRealtime() + budgetMs
+         var last = session.state
++        var connectSent = false
++        var readyToConnectSince = 0L
+         while (true) {
+             // Gagal polling /state dilempar apa adanya; detail sesi hanya menambah konteks di pesan error.
+             val json = request("GET", "${session.sessionPath}/state", null, "state", describeSession(session)).json("state")
+             val state = json.stringOrNull("state").orEmpty()
++            val summary = summarizeState(json)
++            lastState = state
++            lastStateInfo = summary
+             if (state != last) {
++                Log.i(TAG, "state ${last.ifEmpty { "(kosong)" }} -> ${state.ifEmpty { "(kosong)" }} ${describeSession(session)} $summary")
+                 last = state
+                 onState(state)
+             }
++            val now = SystemClock.elapsedRealtime()
++            if (state == "ReadyToConnect") {
++                if (readyToConnectSince == 0L) readyToConnectSince = now
++            } else {
++                readyToConnectSince = 0L
++            }
++            val token = if (state == "ReadyToConnect") connectToken() else null
+             val errorCode = json.optJSONObject("errorDetails")?.stringOrNull("code")
+-            if (state in FAILED_STATES || errorCode != null) {
+-                val detail = json.optJSONObject("errorDetails")?.stringOrNull("message")
+-                throw XcloudSessionException("[state] sesi gagal: ${detail ?: errorCode ?: state}")
++            val waitedMs = if (readyToConnectSince == 0L) 0L else now - readyToConnectSince
++            when (decideStateAction(state, errorCode, connectSent, token != null, waitedMs)) {
++                StateAction.FAILED -> {
++                    val detail = json.optJSONObject("errorDetails")?.stringOrNull("message")
++                    throw XcloudSessionException("[state] sesi gagal: ${detail ?: errorCode ?: state} | $summary")
++                }
++                StateAction.READY -> return state
++                StateAction.SEND_CONNECT -> {
++                    sendConnect(session, token ?: "")
++                    connectSent = true
++                    Log.i(TAG, "connect terkirim ${describeSession(session)}")
++                }
++                StateAction.NEEDS_CONNECT_TOKEN -> throw XcloudSessionException(
++                    "[state] sesi bertahan di ReadyToConnect ${waitedMs / 1000} detik. State ini menunggu POST " +
++                        "${redactSessionPath(session.sessionPath)}/connect dengan {\"userToken\": ...}, tetapi token itu belum " +
++                        "disediakan (XcloudAuth hanya menyimpan token live, user, XSTS, dan gsToken), jadi /sdp tidak ditembak. " +
++                        "${describeSession(session)} | /state: $summary",
++                )
++                StateAction.WAIT -> Unit
+             }
+-            if (state in READY_STATES) return state
+-            if (SystemClock.elapsedRealtime() > deadline) {
+-                throw XcloudSessionException("[state] server tidak siap dalam ${timeoutMs / 1000} detik (terakhir: ${last.ifEmpty { "kosong" }}) ${describeSession(session)}")
++            if (now > deadline) {
++                throw XcloudSessionException(
++                    "[state] server belum Provisioned dalam ${budgetMs / 1000} detik (state terakhir: ${last.ifEmpty { "kosong" }}) " +
++                        "${describeSession(session)} | /state: $summary",
++                )
+             }
+             delay(1000)
+         }
+     }
+ 
++    /** POST /connect dengan userToken. Token tidak pernah masuk log; hanya status HTTP dan body balasan server yang dicatat. */
++    private suspend fun sendConnect(session: XcloudSession, userToken: String) {
++        val body = JSONObject().put("userToken", userToken).toString()
++        request("POST", "${session.sessionPath}/connect", body, "connect", describeSession(session))
++    }
++
+     /** Offer -> answer -> pertukaran ICE sampai [XcloudPeer.iceConnected] atau waktu habis. */
+     suspend fun negotiate(session: XcloudSession, peer: XcloudPeer, timeoutMs: Long = 45_000L) {
++        val known = lastState
++        if (known != null && !isReadyForSdp(known)) {
++            throw XcloudSessionException(
++                "[sdp-offer] sesi belum Provisioned (state terakhir: ${known.ifEmpty { "kosong" }}), /sdp tidak dikirim. " +
++                    "${describeSession(session)} | /state: ${lastStateInfo ?: "belum ada polling"}",
++            )
++        }
+         val offer = peer.createOffer()
+         val configuration = JSONObject()
+             .put("containerizeAudio", false)
+@@ -361,7 +522,14 @@ internal class XcloudSessionClient(
+             .put("messageType", "offer")
+             .put("sdp", offer)
+             .put("configuration", configuration)
+-        request("POST", "${session.sessionPath}/sdp", offerBody.toString(), "sdp-offer", describeSession(session))
++        try {
++            request("POST", "${session.sessionPath}/sdp", offerBody.toString(), "sdp-offer", describeSession(session))
++        } catch (error: XcloudSessionException) {
++            if (error.message?.contains("SessionNotConnectable") != true) throw error
++            val message = "${error.message} | state terakhir: ${lastState?.ifEmpty { "kosong" } ?: "belum ada polling"} | /state: ${lastStateInfo ?: "-"}"
++            Log.w(TAG, message)
++            throw XcloudSessionException(message, error.httpCode, error)
++        }
+ 
+         val exchange = pollExchange("${session.sessionPath}/sdp", "sdp-answer", timeoutMs)
+         val answer = runCatching { JSONObject(exchange).stringOrNull("sdp") }.getOrNull()
+@@ -388,7 +556,7 @@ internal class XcloudSessionClient(
+                 "Game ini mungkin belum tersedia di region ini, atau struktur respons berbeda. ${lookup.shape}".trim(),
+             reply.code,
+         )
+-        Log.i(TAG, "titles $wanted -> ${match.titleId} (${match.via}) dari ${lookup.total} judul")
++        Log.i(TAG, "titles $wanted -> ${match.titleId} (${match.via}) dari ${lookup.total} judul; ${lookup.entitlement}")
+         return match
+     }
+ 
+@@ -503,11 +671,7 @@ internal class XcloudSessionClient(
+ 
+     private fun execute(method: String, path: String, body: String?, extraHeaders: Map<String, String> = emptyMap()): Reply {
+         val builder = Request.Builder().url(gs.baseUri + path)
+-            .header("Authorization", "Bearer ${gs.gsToken}")
+-            .header("x-gssv-client", "XboxComBrowser")
+-            .header("Accept", "application/json")
+-            .header("User-Agent", Xcloud.USER_AGENT)
+-        extraHeaders.forEach { (name, value) -> builder.header(name, value) }
++        sessionRequestHeaders(gs.gsToken, extraHeaders).forEach { (name, value) -> builder.header(name, value) }
+         val httpRequest = when (method) {
+             "GET" -> builder.get()
+             "DELETE" -> builder.delete()
+@@ -525,8 +689,6 @@ internal class XcloudSessionClient(
+     private companion object {
+         const val TAG = "XcloudSession"
+         val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+-        val READY_STATES = setOf("Provisioned", "ReadyToConnect")
+-        val FAILED_STATES = setOf("Failed", "Cancelled", "Error", "Closed", "Expired")
+     }
+ }
+ 
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudStateTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudStateTest.kt
+new file mode 100644
+index 0000000..faf3756
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudStateTest.kt
+@@ -0,0 +1,142 @@
++package com.opencloudgaming.opennow
++
++import org.json.JSONObject
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class XcloudStateTest {
++    @Test
++    fun deviceInfoHeaderIsCompactValidJsonOnEveryPlayVariant() {
++        val variants = xcloudPlayVariants()
++        assertEquals(3, variants.size)
++        for (variant in variants) {
++            val headers = sessionRequestHeaders("gs-token", variant.headers)
++            val raw = headers[DEVICE_INFO_HEADER]
++            assertNotNull("varian ${variant.label} tanpa $DEVICE_INFO_HEADER", raw)
++            assertEquals("X-MS-Device-Info", DEVICE_INFO_HEADER)
++            assertFalse(raw!!, raw.contains("\n") || raw.contains("\r"))
++            assertTrue("header harus ASCII cetak: $raw", raw.all { it.code in 32..126 })
++            assertFalse("harus ringkas (tanpa spasi setelah titik dua): $raw", raw.contains("\": "))
++            val info = JSONObject(raw)
++            val env = info.getJSONObject("appInfo").getJSONObject("env")
++            assertEquals("www.xbox.com", env.getString("clientAppId"))
++            assertEquals("browser", env.getString("clientAppType"))
++            assertEquals("prod", env.getString("httpEnvironment"))
++            val dev = info.getJSONObject("dev")
++            val os = dev.getJSONObject("os")
++            assertEquals("windows", os.getString("name"))
++            assertEquals("22631.2715", os.getString("ver"))
++            assertEquals("desktop", os.getString("platform"))
++            val hw = dev.getJSONObject("hw")
++            assertEquals("Microsoft", hw.getString("make"))
++            assertEquals("unknown", hw.getString("model"))
++            assertEquals("web", hw.getString("sdktype"))
++            val browser = dev.getJSONObject("browser")
++            assertEquals("chrome", browser.getString("browserName"))
++            assertEquals("125.0", browser.getString("browserVersion"))
++            assertEquals("Bearer gs-token", headers["Authorization"])
++            assertEquals("XboxComBrowser", headers["x-gssv-client"])
++        }
++    }
++
++    @Test
++    fun retryVariantHeadersStillRideAlongWithDeviceInfo() {
++        val plain = sessionRequestHeaders("t", xcloudPlayVariants()[0].headers)
++        val forwarded = sessionRequestHeaders("t", xcloudPlayVariants()[2].headers)
++        assertNull(plain["X-Forwarded-For"])
++        assertEquals(XcloudAuth.FORWARDED_FOR, forwarded["X-Forwarded-For"])
++        assertEquals(plain[DEVICE_INFO_HEADER], forwarded[DEVICE_INFO_HEADER])
++    }
++
++    @Test
++    fun onlyProvisionedIsReadyForSdp() {
++        assertTrue(isReadyForSdp("Provisioned"))
++        for (state in listOf("ReadyToConnect", "WaitingForResources", "Provisioning", "New", "Queued", "", "provisioned")) {
++            assertFalse("state '$state' tidak boleh dianggap siap", isReadyForSdp(state))
++        }
++    }
++
++    @Test
++    fun readyToConnectNeverResolvesToReady() {
++        for (token in listOf(true, false)) {
++            for (sent in listOf(true, false)) {
++                for (waited in listOf(0L, 5_000L, READY_TO_CONNECT_GRACE_MS, 10 * READY_TO_CONNECT_GRACE_MS)) {
++                    assertTrue(decideStateAction("ReadyToConnect", null, sent, token, waited) != StateAction.READY)
++                }
++            }
++        }
++        assertEquals(StateAction.READY, decideStateAction("Provisioned", null, false, false, 0L))
++    }
++
++    @Test
++    fun waitingStatesKeepPollingEvenWhenAQueueIsPresent() {
++        for (state in listOf("WaitingForResources", "Provisioning", "New", "Queued", "")) {
++            assertEquals(StateAction.WAIT, decideStateAction(state, null, false, false, 0L))
++        }
++    }
++
++    @Test
++    fun readyToConnectSendsConnectOnceWhenATokenExists() {
++        assertEquals(StateAction.SEND_CONNECT, decideStateAction("ReadyToConnect", null, false, true, 0L))
++        assertEquals(StateAction.WAIT, decideStateAction("ReadyToConnect", null, true, true, 60_000L))
++    }
++
++    @Test
++    fun readyToConnectWithoutATokenWaitsThenReportsInsteadOfFiringSdp() {
++        assertEquals(StateAction.WAIT, decideStateAction("ReadyToConnect", null, false, false, READY_TO_CONNECT_GRACE_MS - 1))
++        assertEquals(StateAction.NEEDS_CONNECT_TOKEN, decideStateAction("ReadyToConnect", null, false, false, READY_TO_CONNECT_GRACE_MS))
++    }
++
++    @Test
++    fun failedStatesAndErrorDetailsStopThePolling() {
++        for (state in listOf("Failed", "Cancelled", "Error", "Closed", "Expired")) {
++            assertEquals(StateAction.FAILED, decideStateAction(state, null, false, false, 0L))
++        }
++        assertEquals(StateAction.FAILED, decideStateAction("WaitingForResources", "SomeCode", false, false, 0L))
++        assertEquals(StateAction.FAILED, decideStateAction("Provisioned", "SomeCode", false, false, 0L))
++    }
++
++    @Test
++    fun statusTextNamesTheStateWhileWaiting() {
++        assertEquals("Menunggu sesi siap (ReadyToConnect)...", xcloudStatusText("ReadyToConnect"))
++        assertEquals("Menunggu antrean server (WaitingForResources)...", xcloudStatusText("WaitingForResources"))
++        assertEquals("Menyiapkan server xCloud (Provisioning)...", xcloudStatusText("Provisioning"))
++        assertEquals("Menyiapkan server xCloud...", xcloudStatusText(""))
++        assertEquals("Server siap, menyambung...", xcloudStatusText("Provisioned"))
++        assertEquals("Status server: Aneh", xcloudStatusText("Aneh"))
++    }
++
++    @Test
++    fun stateSummaryListsFieldKeysAndRedactsTokens() {
++        val json = JSONObject(
++            """{"state":"WaitingForResources","waitingTimes":{"estimatedAllocationTimeInSeconds":30},"errorDetails":{"code":null,"message":null},"leak":"${"A".repeat(60)}"}""",
++        )
++        val summary = summarizeState(json)
++        assertTrue(summary, summary.contains("errorDetails{code,message}"))
++        assertTrue(summary, summary.contains("waitingTimes{estimatedAllocationTimeInSeconds}"))
++        assertTrue(summary, summary.contains("state"))
++        assertTrue(summary, summary.contains("<token>"))
++        assertFalse(summary, summary.contains("A".repeat(60)))
++        assertEquals("state", describeStateFields(JSONObject("""{"state":"Provisioned"}""")))
++    }
++
++    @Test
++    fun titleLookupReportsEntitlementDetails() {
++        val body = """{"results":[{"titleId":"1717113201","details":{"productId":"BT5P2X999VH2","hasEntitlement":true,"isFreeInStore":false,"maxSessionLengthInSeconds":14400}}]}"""
++        val lookup = XcloudTitles.lookup(body, "BT5P2X999VH2")
++        assertEquals("1717113201", lookup.match!!.titleId)
++        assertEquals("hasEntitlement=true isFreeInStore=false maxSessionLengthInSeconds=14400", lookup.entitlement)
++    }
++
++    @Test
++    fun titleLookupMarksMissingEntitlementFieldsInsteadOfFailing() {
++        val body = """{"results":[{"titleId":"1717113201","details":{"productId":"BT5P2X999VH2"}}]}"""
++        val lookup = XcloudTitles.lookup(body, "BT5P2X999VH2")
++        assertEquals("hasEntitlement=? isFreeInStore=? maxSessionLengthInSeconds=?", lookup.entitlement)
++        assertEquals("hasEntitlement=? isFreeInStore=? maxSessionLengthInSeconds=?", describeTitleDetails(null))
++    }
++}
