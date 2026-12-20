@@ -1,0 +1,195 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index 2b6d57a..d4e59fa 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -40,10 +40,7 @@ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.offset
+ import androidx.compose.foundation.layout.padding
+-import androidx.compose.foundation.layout.WindowInsets
+-import androidx.compose.foundation.layout.displayCutout
+ import androidx.compose.foundation.layout.size
+-import androidx.compose.foundation.layout.windowInsetsPadding
+ import androidx.compose.foundation.shape.CircleShape
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material.icons.Icons
+@@ -97,6 +94,7 @@ import kotlin.math.hypot
+ import kotlin.math.roundToInt
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.NonCancellable
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.currentCoroutineContext
+ import kotlinx.coroutines.delay
+@@ -104,6 +102,7 @@ import kotlinx.coroutines.isActive
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.suspendCancellableCoroutine
+ import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeoutOrNull
+ import okhttp3.MediaType.Companion.toMediaTypeOrNull
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+@@ -117,6 +116,7 @@ import java.util.concurrent.TimeUnit
+ import java.util.concurrent.atomic.AtomicInteger
+ import java.util.concurrent.atomic.AtomicReference
+ import org.webrtc.EglBase
++import org.webrtc.EglRenderer
+ import org.webrtc.RendererCommon
+ import org.webrtc.SurfaceViewRenderer
+ import org.webrtc.VideoFrame
+@@ -527,7 +527,11 @@ private class XcloudCaptureController(val capture: () -> Unit, private val state
+ }
+ 
+ @Composable
+-private fun rememberXcloudCapture(gameTitle: String = "xCloud"): XcloudCaptureController {
++private fun rememberXcloudCapture(
++    gameTitle: String = "xCloud",
++    /** Sumber bitmap sendiri (pemutar native: surface renderer). Null memakai [captureWindow], seperti pemutar WebView. */
++    grabBitmap: (suspend () -> Bitmap)? = null,
++): XcloudCaptureController {
+     val context = LocalContext.current
+     val activity = context as ComponentActivity
+     val scope = rememberCoroutineScope()
+@@ -557,7 +561,7 @@ private fun rememberXcloudCapture(gameTitle: String = "xCloud"): XcloudCaptureCo
+             var bitmap: Bitmap? = null
+             try {
+                 delay(150) // let the overlay leave the frame
+-                bitmap = captureWindow(activity)
++                bitmap = grabBitmap?.invoke() ?: captureWindow(activity)
+                 val output = enhanceStreamScreenshot(bitmap, options)
+                 try {
+                     saveStreamScreenshot(context, folder, streamCaptureFileName(gameTitle, if (options.savePng) "png" else "jpg"), output, options.savePng)
+@@ -567,6 +571,7 @@ private fun rememberXcloudCapture(gameTitle: String = "xCloud"): XcloudCaptureCo
+                 Toast.makeText(context, R.string.stream_screenshot_saved, Toast.LENGTH_SHORT).show()
+             } catch (error: Exception) {
+                 if (error is kotlinx.coroutines.CancellationException) throw error
++                NativeInputDiagnostics.add("Screenshot xCloud gagal: ${error.message ?: error.javaClass.simpleName}")
+                 Toast.makeText(context, R.string.stream_screenshot_failed, Toast.LENGTH_LONG).show()
+             } finally {
+                 bitmap?.recycle()
+@@ -717,6 +722,16 @@ private class XcloudNativeSession(private val context: Context) {
+         }
+     }
+ 
++    /**
++     * Frame yang sedang tampil, diambil dari surface [renderer] sendiri dan bukan dari jendela: tanpa HUD dan tombol,
++     * dan ikut hasil FSR. Melempar error yang jelas bila renderer belum siap, dan tidak pernah menyimpan gambar hitam
++     * dari jalur PixelCopy tanpa mencoba frame listener dulu.
++     */
++    suspend fun captureFrame(): Bitmap {
++        val view = renderer ?: throw IllegalStateException("Renderer stream belum terpasang")
++        return captureRendererFrame(view)
++    }
++
+     fun release() {
+         audioGuard.restore()
+         val webRtc = peer.value
+@@ -744,6 +759,70 @@ private class XcloudNativeSession(private val context: Context) {
+     private fun statusText(state: String): String = xcloudStatusText(state)
+ }
+ 
++private const val XCLOUD_FRAME_LISTENER_TIMEOUT_MS = 2_000L
++
++/**
++ * Menyalin langsung isi surface [view]. API 26+: PixelCopy dari SurfaceView (lewat [copyStreamScreenshot], jalur yang sama
++ * dengan screenshot GFN). Bila PixelCopy gagal atau hasilnya hitam polos, atau di API lebih rendah, satu frame diminta dari
++ * renderer lewat [EglRenderer.FrameListener] (frame mentah, tanpa FSR) dengan batas waktu 2 detik.
++ */
++private suspend fun captureRendererFrame(view: SurfaceViewRenderer): Bitmap {
++    check(view.width > 0 && view.height > 0) { "Renderer stream belum punya ukuran (belum tampil)" }
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && view.holder.surface.isValid) {
++        val copied = try {
++            copyStreamScreenshot(view) { view.holder.surface.isValid }
++        } catch (error: kotlinx.coroutines.CancellationException) {
++            throw error
++        } catch (error: Exception) {
++            NativeInputDiagnostics.add("Screenshot xCloud: PixelCopy gagal (${error.message}), pakai frame listener")
++            null
++        }
++        if (copied != null) {
++            if (!looksBlank(copied)) return copied
++            copied.recycle()
++            NativeInputDiagnostics.add("Screenshot xCloud: PixelCopy menghasilkan gambar hitam, pakai frame listener")
++        }
++    }
++    return grabFrameWithListener(view)
++}
++
++private suspend fun grabFrameWithListener(view: SurfaceViewRenderer): Bitmap {
++    var listener: EglRenderer.FrameListener? = null
++    try {
++        val frame = withTimeoutOrNull(XCLOUD_FRAME_LISTENER_TIMEOUT_MS) {
++            suspendCancellableCoroutine<Bitmap?> { continuation ->
++                val created = EglRenderer.FrameListener { bitmap ->
++                    // Berjalan di render thread. Frame yang datang setelah batas waktu dibuang.
++                    if (continuation.isActive) continuation.resume(bitmap) else bitmap?.recycle()
++                }
++                listener = created
++                view.addFrameListener(created, 1f)
++            }
++        }
++        return frame ?: throw IllegalStateException("Tidak ada frame dari renderer dalam 2 detik")
++    } finally {
++        val pending = listener
++        if (pending != null) {
++            // removeFrameListener menunggu render thread dan tidak boleh dipanggil dari render thread itu sendiri.
++            withContext(NonCancellable + Dispatchers.Default) { runCatching { view.removeFrameListener(pending) } }
++        }
++    }
++}
++
++/** Contoh 8x8 titik: hitam polos di semua titik dianggap gambar kosong (surface belum berisi frame). */
++private fun looksBlank(bitmap: Bitmap): Boolean {
++    val width = bitmap.width
++    val height = bitmap.height
++    if (width <= 0 || height <= 0) return true
++    for (row in 0 until 8) {
++        for (column in 0 until 8) {
++            val pixel = bitmap.getPixel(width * (2 * column + 1) / 16, height * (2 * row + 1) / 16)
++            if ((pixel and 0x00FFFFFF) != 0) return false
++        }
++    }
++    return true
++}
++
+ private fun xcloudFailure(error: Throwable): XcloudNativeState.Failed = when {
+     error is XcloudAuthException && error.step == "session" ->
+         XcloudNativeState.Failed("Sesi login xCloud habis. Login ulang untuk lanjut.", needsLogin = true)
+@@ -771,7 +850,7 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+     var fps by remember { mutableIntStateOf(0) }
+     var padVisible by remember { mutableStateOf(prefs.getBoolean("pad_visible", true)) }
+     var lastBack by remember { mutableStateOf(0L) }
+-    val captureController = rememberXcloudCapture(title ?: "xCloud")
++    val captureController = rememberXcloudCapture(title ?: "xCloud", grabBitmap = { native.captureFrame() })
+     val capturing = captureController.capturing
+     val webRtcPeer = native.peer.value
+     val pad = remember {
+@@ -863,14 +942,20 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+ 
+     Box(Modifier.fillMaxSize().background(Color.Black)) {
+         if (webRtcPeer != null) {
+-            AndroidView(
+-                factory = {
+-                    native.attachRenderer(renderer) { main.post { state = XcloudNativeState.Streaming } }
+-                    renderer
+-                },
+-                // Takik layar tidak boleh memotong sisi video: gambar 16:9 tampil utuh, sisanya hitam.
+-                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
+-            )
++            // Hanya video yang dibungkus: kotak 16:9 terbesar yang muat, tepat di tengah layar penuh. Bar hitam kiri dan
++            // kanan jadi simetris, tidak terdorong takik, dan video tidak melebar. HUD dan kontrol tetap di luar kotak ini.
++            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
++                val widerThanVideo = maxHeight > 0.dp && maxWidth / maxHeight > 16f / 9f
++                val videoWidth = if (widerThanVideo) maxHeight * (16f / 9f) else maxWidth
++                val videoHeight = if (widerThanVideo) maxHeight else maxWidth / (16f / 9f)
++                AndroidView(
++                    factory = {
++                        native.attachRenderer(renderer) { main.post { state = XcloudNativeState.Streaming } }
++                        renderer
++                    },
++                    modifier = Modifier.size(videoWidth, videoHeight),
++                )
++            }
+         }
+         when (val current = state) {
+             is XcloudNativeState.Loading -> XcloudNativeStatus(title, current.message, null, onExit, activity)
