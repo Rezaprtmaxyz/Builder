@@ -1,0 +1,444 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index b8e91be..9e7dc66 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
+ import android.content.Context
+ import android.content.pm.ActivityInfo
+ import android.graphics.Bitmap
++import android.hardware.display.DisplayManager
+ import android.hardware.input.InputManager
+ import android.media.AudioManager
+ import android.os.Build
+@@ -11,10 +12,12 @@ import android.os.Bundle
+ import android.os.Handler
+ import android.os.Looper
+ import android.os.SystemClock
++import android.view.Display
+ import android.view.InputDevice
+ import android.view.KeyEvent
+ import android.view.MotionEvent
+ import android.view.PixelCopy
++import android.view.Surface
+ import android.view.WindowManager
+ import android.webkit.CookieManager
+ import android.webkit.JavascriptInterface
+@@ -205,6 +208,28 @@ class XcloudActivity : ComponentActivity() {
+     }
+ }
+ 
++private fun applyXcloudFrameGenDisplay(activity: ComponentActivity, enabled: Boolean, surface: Surface?) {
++    val window = activity.window
++    var modeId = 0
++    var targetHz = 0f
++    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
++        val display = window.decorView.display
++        val current = display?.mode
++        targetHz = frameGenTargetRefreshRate(display)
++        if (display != null && current != null && targetHz > 0f) {
++            modeId = display.supportedModes
++                .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
++                .firstOrNull { it.refreshRate == targetHz }?.modeId ?: 0
++        }
++    }
++    val attributes = window.attributes
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && attributes.preferredDisplayModeId != modeId) {
++        attributes.preferredDisplayModeId = modeId
++        window.attributes = attributes
++    }
++    applyFrameGenSurfaceFrameRate(surface, targetHz, enabled && targetHz > 0f)
++}
++
+ /** Kept by name in proguard-rules.pro: R8 would otherwise strip the @JavascriptInterface method. */
+ /** Hook gamepad fisik dari [XcloudActivity]; true berarti event dikonsumsi dan tidak diteruskan ke Android/Compose. */
+ internal interface XcloudGamepadListener {
+@@ -653,7 +678,12 @@ private class XcloudNativeSession(private val context: Context) {
+     val streamSettings: XcloudStreamSettings = XcloudStreamPrefs.load(context)
+ 
+     /** Selalu dipasang di renderer; [XcloudFsrDrawer.enabled] dan [XcloudFsrDrawer.sharpness] berubah live tanpa restart sesi. */
+-    val fsrDrawer = XcloudFsrDrawer(streamSettings.fsrEnabled, streamSettings.fsrSharpness)
++    val fsrDrawer = XcloudFsrDrawer(streamSettings.fsrEnabled, streamSettings.fsrSharpness, streamSettings.frameGenEnabled)
++    private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
++
++    init {
++        fsrDrawer.displayRefreshProvider = { displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate ?: 0f }
++    }
+     private val audioGuard = XcloudAudioGuard(context)
+ 
+     private var client: XcloudSessionClient? = null
+@@ -907,6 +937,7 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+     var frameHeight by remember { mutableIntStateOf(0) }
+     var videoMbps by remember { mutableStateOf<Float?>(null) }
+     var fsrActive by remember { mutableStateOf(false) }
++    var frameGenEnabled by remember { mutableStateOf(native.streamSettings.frameGenEnabled) }
+     var controls by remember { mutableStateOf(XcloudStreamPrefs.loadControls(prefs)) }
+     var padAppearance by remember { mutableStateOf(XcloudStreamPrefs.loadPadAppearance(prefs)) }
+     var sessionStartedAt by remember { mutableStateOf(0L) }
+@@ -916,6 +947,11 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+         native.fsrDrawer.enabled = on
+         XcloudStreamPrefs.saveFsrEnabled(prefs, on)
+     }
++    val applyFrameGen: (Boolean) -> Unit = { on ->
++        frameGenEnabled = on
++        native.fsrDrawer.frameGenEnabled = on
++        XcloudStreamPrefs.saveFrameGenEnabled(prefs, on)
++    }
+ 
+     // The whole play runs in this one effect, so leaving the screen cancels a pending queue wait too.
+     LaunchedEffect(Unit) {
+@@ -942,6 +978,10 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+         }
+     }
+     val streaming = state is XcloudNativeState.Streaming
++    LaunchedEffect(streaming, frameGenEnabled) {
++        applyXcloudFrameGenDisplay(activity, streaming && frameGenEnabled, renderer.holder.surface)
++    }
++    DisposableEffect(Unit) { onDispose { applyXcloudFrameGenDisplay(activity, false, null) } }
+     LaunchedEffect(streaming) {
+         if (!streaming) return@LaunchedEffect
+         native.frameCounter.frames.set(0)
+@@ -1102,6 +1142,8 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+                                 native.fsrDrawer.sharpness = next
+                             },
+                             onSharpnessCommit = { XcloudStreamPrefs.saveFsrSharpness(prefs, fsrSharpness) },
++                            frameGenEnabled = frameGenEnabled,
++                            onFrameGenChange = applyFrameGen,
+                             controls = controls,
+                             onHudModeChange = { mode ->
+                                 controls = controls.copy(hudMode = mode)
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudFsrDrawer.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudFsrDrawer.kt
+index 9fc99ab..8f0071a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudFsrDrawer.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudFsrDrawer.kt
+@@ -1,7 +1,16 @@
+ package com.opencloudgaming.opennow
+ 
++import android.opengl.EGL14
++import android.opengl.EGLDisplay
++import android.opengl.EGLExt
++import android.opengl.EGLSurface
++import android.opengl.GLES11Ext
++import android.opengl.GLES20
++import org.webrtc.EglBase
+ import org.webrtc.GlRectDrawer
+ import org.webrtc.RendererCommon
++import java.util.concurrent.locks.LockSupport
++import kotlin.math.roundToInt
+ 
+ /**
+  * Drawer video xCloud dengan FSR 1.0 (EASU + RCAS) yang bisa dinyalakan, dimatikan, dan diatur ketajamannya kapan saja.
+@@ -18,6 +27,7 @@ import org.webrtc.RendererCommon
+ internal class XcloudFsrDrawer(
+     enabled: Boolean = false,
+     sharpness: Float = XcloudStreamSettings.DEFAULT_FSR_SHARPNESS,
++    frameGenEnabled: Boolean = false,
+ ) : RendererCommon.GlDrawer {
+     @Volatile
+     var enabled: Boolean = enabled
+@@ -31,7 +41,30 @@ internal class XcloudFsrDrawer(
+     var active: Boolean = false
+         private set
+ 
++    @Volatile
++    var frameGenEnabled: Boolean = frameGenEnabled
++
++    @Volatile
++    var displayRefreshProvider: (() -> Float)? = null
++
+     private val passthrough = GlRectDrawer()
++    private var frameGen: StreamFrameGenPipeline? = null
++    private val frameGenPacer = FrameGenPacer()
++    private var frameGenFailed = false
++    private var frameGenFailures = 0
++    private var frameGenRetryAtNanos = 0L
++    private var frameGenRefreshHz = 0f
++    private var frameGenRefreshCheckedNanos = 0L
++    private var frameGenStatus = FRAME_GEN_STATUS_NONE
++    private var presentationTimeSupported: Boolean? = null
++    private var framePacingActive = false
++    private val framebufferBinding = IntArray(1)
++    private val identityMatrix = FloatArray(16).also {
++        it[0] = 1f
++        it[5] = 1f
++        it[10] = 1f
++        it[15] = 1f
++    }
+     private var pipeline: StreamFsrPipeline? = null
+     private var failed = false
+     private var failures = 0
+@@ -74,6 +107,34 @@ internal class XcloudFsrDrawer(
+         viewportY: Int,
+         viewportWidth: Int,
+         viewportHeight: Int,
++    ) {
++        generateFrame(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight)
++        renderOes(oesTextureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight)
++    }
++
++    override fun drawRgb(
++        textureId: Int,
++        texMatrix: FloatArray,
++        frameWidth: Int,
++        frameHeight: Int,
++        viewportX: Int,
++        viewportY: Int,
++        viewportWidth: Int,
++        viewportHeight: Int,
++    ) {
++        generateFrame(GLES20.GL_TEXTURE_2D, textureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight)
++        renderRgb(textureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight)
++    }
++
++    private fun renderOes(
++        oesTextureId: Int,
++        texMatrix: FloatArray,
++        frameWidth: Int,
++        frameHeight: Int,
++        viewportX: Int,
++        viewportY: Int,
++        viewportWidth: Int,
++        viewportHeight: Int,
+     ) {
+         val stops = XcloudStreamSettings.rcasStops(sharpness)
+         if (tryFsr {
+@@ -83,7 +144,7 @@ internal class XcloudFsrDrawer(
+         passthrough.drawOes(oesTextureId, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight)
+     }
+ 
+-    override fun drawRgb(
++    private fun renderRgb(
+         textureId: Int,
+         texMatrix: FloatArray,
+         frameWidth: Int,
+@@ -115,14 +176,160 @@ internal class XcloudFsrDrawer(
+         passthrough.drawYuv(yuvTextures, texMatrix, frameWidth, frameHeight, viewportX, viewportY, viewportWidth, viewportHeight)
+     }
+ 
++    private fun currentDisplayRefreshHz(nowNanos: Long): Float {
++        if (frameGenRefreshHz <= 0f || nowNanos - frameGenRefreshCheckedNanos > FRAME_GEN_REFRESH_CHECK_NANOS) {
++            frameGenRefreshCheckedNanos = nowNanos
++            frameGenRefreshHz = displayRefreshProvider?.invoke() ?: 0f
++        }
++        return frameGenRefreshHz
++    }
++
++    private fun noteFrameGenStatus(status: Int, displayHz: Float, streamFps: Float) {
++        if (status == frameGenStatus) return
++        frameGenStatus = status
++        NativeInputDiagnostics.add(
++            if (status == FRAME_GEN_STATUS_ACTIVE) {
++                "xCloud frame generation active display=${displayHz.roundToInt()}Hz stream=${streamFps.roundToInt()}fps"
++            } else {
++                "xCloud frame generation waiting: display=${displayHz.roundToInt()}Hz is too slow for stream=${streamFps.roundToInt()}fps"
++            },
++        )
++    }
++
++    private fun generateFrame(
++        textureTarget: Int,
++        textureId: Int,
++        texMatrix: FloatArray,
++        frameWidth: Int,
++        frameHeight: Int,
++        viewportX: Int,
++        viewportY: Int,
++        viewportWidth: Int,
++        viewportHeight: Int,
++    ) {
++        if (!frameGenEnabled || frameGenFailed) {
++            resetFramePacing()
++            return
++        }
++        val now = System.nanoTime()
++        if (frameGenRetryAtNanos != 0L && now < frameGenRetryAtNanos) {
++            resetFramePacing()
++            return
++        }
++        try {
++            GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, framebufferBinding, 0)
++            if (framebufferBinding[0] != 0) return
++            val interpolate = frameGenPacer.shouldInterpolate(now)
++            val displayHz = currentDisplayRefreshHz(now)
++            val streamFps = frameGenDetectedStreamFps(frameGenPacer.fps)
++            if (!frameGenDisplayCanDouble(displayHz, streamFps)) {
++                noteFrameGenStatus(FRAME_GEN_STATUS_WAITING_DISPLAY, displayHz, streamFps)
++                frameGen?.invalidateHistory()
++                resetFramePacing()
++                return
++            }
++            noteFrameGenStatus(FRAME_GEN_STATUS_ACTIVE, displayHz, streamFps)
++            val generator = frameGen ?: StreamFrameGenPipeline().also { frameGen = it }
++            val generated = generator.process(
++                textureTarget, textureId, texMatrix, frameWidth, frameHeight, FRAME_GEN_STRENGTH, interpolate,
++            )
++            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
++            GLES20.glViewport(viewportX, viewportY, viewportWidth, viewportHeight)
++            if (generated) {
++                renderRgb(
++                    generator.interpolatedTexture, identityMatrix, generator.width, generator.height,
++                    viewportX, viewportY, viewportWidth, viewportHeight,
++                )
++                presentGeneratedFrame(realFrameDelayNs(displayHz))
++                GLES20.glClearColor(0f, 0f, 0f, 0f)
++                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
++            } else {
++                resetFramePacing()
++            }
++        } catch (error: RuntimeException) {
++            runCatching { resetFramePacing() }
++            frameGenFailures++
++            NativeInputDiagnostics.add("xCloud frame generation GL error #$frameGenFailures: ${error.message}")
++            runCatching { frameGen?.release() }
++            frameGen = null
++            runCatching {
++                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
++                GLES20.glViewport(viewportX, viewportY, viewportWidth, viewportHeight)
++            }
++            if (frameGenFailures >= FRAME_GEN_MAX_FAILURES) {
++                frameGenFailed = true
++                NativeInputDiagnostics.add("xCloud frame generation disabled for this session after repeated GL errors")
++            } else {
++                frameGenRetryAtNanos = System.nanoTime() + FRAME_GEN_RETRY_DELAY_NANOS
++            }
++        }
++    }
++
++    private fun realFrameDelayNs(displayHz: Float): Long {
++        val half = frameGenPacer.frameIntervalNs / 2
++        val period = if (displayHz > 0f) (1_000_000_000f / displayHz).toLong() else 0L
++        return maxOf(half, period + period / 16)
++            .coerceIn(FRAME_GEN_MIN_PACING_DELAY_NANOS, FRAME_GEN_MAX_PACING_DELAY_NANOS)
++    }
++
++    private fun presentGeneratedFrame(realFrameDelayNs: Long) {
++        val display = EGL14.eglGetCurrentDisplay()
++        val surface = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
++        check(display != EGL14.EGL_NO_DISPLAY && surface != EGL14.EGL_NO_SURFACE) { "No current EGL surface" }
++        val now = System.nanoTime()
++        var timed = supportsPresentationTime(display) && setPresentationTime(display, surface, now)
++        synchronized(EglBase.lock) { EGL14.eglSwapBuffers(display, surface) }
++        if (timed) {
++            timed = setPresentationTime(display, surface, now + realFrameDelayNs)
++            framePacingActive = timed
++        }
++        if (!timed) LockSupport.parkNanos(realFrameDelayNs)
++    }
++
++    private fun supportsPresentationTime(display: EGLDisplay): Boolean {
++        presentationTimeSupported?.let { return it }
++        val extensions = runCatching { EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS) }.getOrNull().orEmpty()
++        val supported = extensions.contains("EGL_ANDROID_presentation_time")
++        presentationTimeSupported = supported
++        NativeInputDiagnostics.add("xCloud frame generation pacing: EGL presentation time supported=$supported")
++        return supported
++    }
++
++    private fun setPresentationTime(display: EGLDisplay, surface: EGLSurface, timeNs: Long): Boolean {
++        val accepted = runCatching { EGLExt.eglPresentationTimeANDROID(display, surface, timeNs) }.getOrDefault(false)
++        if (!accepted) presentationTimeSupported = false
++        return accepted
++    }
++
++    private fun resetFramePacing() {
++        if (!framePacingActive) return
++        framePacingActive = false
++        val display = EGL14.eglGetCurrentDisplay()
++        val surface = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
++        if (display == EGL14.EGL_NO_DISPLAY || surface == EGL14.EGL_NO_SURFACE) return
++        setPresentationTime(display, surface, PRESENTATION_TIME_AUTO)
++    }
++
+     override fun release() {
+         runCatching { pipeline?.release() }
+         pipeline = null
++        runCatching { frameGen?.release() }
++        frameGen = null
+         passthrough.release()
+     }
+ 
+     private companion object {
+         const val MAX_FAILURES = 3
+         const val RETRY_DELAY_NANOS = 1_000_000_000L
++        const val FRAME_GEN_STRENGTH = 0.7f
++        const val FRAME_GEN_MAX_FAILURES = 3
++        const val FRAME_GEN_RETRY_DELAY_NANOS = 1_000_000_000L
++        const val FRAME_GEN_REFRESH_CHECK_NANOS = 1_000_000_000L
++        const val FRAME_GEN_MAX_PACING_DELAY_NANOS = 25_000_000L
++        const val FRAME_GEN_MIN_PACING_DELAY_NANOS = 1_000_000L
++        const val PRESENTATION_TIME_AUTO = Long.MIN_VALUE
++        const val FRAME_GEN_STATUS_NONE = 0
++        const val FRAME_GEN_STATUS_WAITING_DISPLAY = 1
++        const val FRAME_GEN_STATUS_ACTIVE = 2
+     }
+ }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+index 2ba78a7..810af19 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+@@ -22,6 +22,7 @@ internal object XcloudStreamPrefs {
+         fsrSharpness = prefs.getFloat(XcloudStreamKeys.FSR_SHARPNESS, XcloudStreamSettings.DEFAULT_FSR_SHARPNESS),
+         region = prefs.getString(XcloudStreamKeys.REGION, null) ?: XcloudRegions.DEFAULT,
+         clientProfile = XcloudClientProfile.fromPref(prefs.getString(XcloudStreamKeys.CLIENT_PROFILE, null)),
++        frameGenEnabled = prefs.getBoolean(XcloudStreamKeys.FRAME_GEN_ENABLED, false),
+     ).normalized()
+ 
+     fun loadControls(prefs: SharedPreferences): XcloudControlSettings = XcloudControlSettings(
+@@ -66,6 +67,10 @@ internal object XcloudStreamPrefs {
+         prefs.edit().putBoolean(XcloudStreamKeys.FSR_ENABLED, enabled).apply()
+     }
+ 
++    fun saveFrameGenEnabled(prefs: SharedPreferences, enabled: Boolean) {
++        prefs.edit().putBoolean(XcloudStreamKeys.FRAME_GEN_ENABLED, enabled).apply()
++    }
++
+     fun saveRegion(prefs: SharedPreferences, region: String) {
+         prefs.edit().putString(XcloudStreamKeys.REGION, region.trim().ifEmpty { XcloudRegions.DEFAULT }).apply()
+     }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+index 537082d..a5a7700 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+@@ -45,6 +45,7 @@ internal data class XcloudStreamSettings(
+     /** Nama region server xCloud (persis seperti di respons login). Berlaku saat sesi baru dimulai. */
+     val region: String = XcloudRegions.DEFAULT,
+     val clientProfile: XcloudClientProfile = XcloudClientProfile.STANDARD,
++    val frameGenEnabled: Boolean = false,
+ ) {
+     /** Batas bitrate dalam kbps, atau null untuk Auto (tidak ada batas manual yang disisipkan ke SDP). */
+     val bitrateKbps: Int? get() = if (bitrateMbps == BITRATE_AUTO) null else bitrateMbps * 1000
+@@ -121,6 +122,7 @@ internal object XcloudStreamKeys {
+     const val BITRATE_MBPS = "stream_bitrate_mbps"
+     const val FSR_ENABLED = "stream_fsr_enabled"
+     const val FSR_SHARPNESS = "stream_fsr_sharpness"
++    const val FRAME_GEN_ENABLED = "stream_fg_enabled"
+     const val REGION = "stream_region"
+     const val CLIENT_PROFILE = "stream_client_profile"
+     const val HUD_MODE = "stream_hud_mode"
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+index f4f3087..2365668 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+@@ -263,6 +263,8 @@ internal fun XcloudInGameSettingsPanel(
+     onFsrChange: (Boolean) -> Unit,
+     onSharpnessPreview: (Float) -> Unit,
+     onSharpnessCommit: () -> Unit,
++    frameGenEnabled: Boolean,
++    onFrameGenChange: (Boolean) -> Unit,
+     controls: XcloudControlSettings,
+     onHudModeChange: (XcloudHudMode) -> Unit,
+     onSessionTimeChange: (Boolean) -> Unit,
+@@ -323,6 +325,14 @@ internal fun XcloudInGameSettingsPanel(
+             valueRange = 0f..1f,
+             colors = SliderDefaults.colors(thumbColor = PadAccent, activeTrackColor = PadAccent),
+         )
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text("Frame Gen", color = PadGlyph, fontSize = 14.sp, modifier = Modifier.weight(1f))
++            Switch(
++                checked = frameGenEnabled,
++                onCheckedChange = onFrameGenChange,
++                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = PadAccent),
++            )
++        }
+         Text("Statistik HUD", color = PadGlyph, fontSize = 14.sp)
+         StreamChoices(XcloudHudMode.values().toList(), controls.hudMode, { it.label }, onHudModeChange)
+         Row(verticalAlignment = Alignment.CenterVertically) {
