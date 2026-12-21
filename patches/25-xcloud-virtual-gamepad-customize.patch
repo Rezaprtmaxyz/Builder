@@ -1,0 +1,219 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index c48c912..b8e91be 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -58,6 +58,7 @@ import androidx.compose.material3.Icon
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.runtime.DisposableEffect
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+@@ -69,6 +70,7 @@ import androidx.compose.runtime.rememberUpdatedState
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.alpha
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.geometry.CornerRadius
+ import androidx.compose.ui.geometry.Offset
+@@ -83,6 +85,7 @@ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.unit.Density
+ import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.unit.IntOffset
+ import androidx.compose.ui.unit.dp
+@@ -905,6 +908,7 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+     var videoMbps by remember { mutableStateOf<Float?>(null) }
+     var fsrActive by remember { mutableStateOf(false) }
+     var controls by remember { mutableStateOf(XcloudStreamPrefs.loadControls(prefs)) }
++    var padAppearance by remember { mutableStateOf(XcloudStreamPrefs.loadPadAppearance(prefs)) }
+     var sessionStartedAt by remember { mutableStateOf(0L) }
+     var sessionSeconds by remember { mutableStateOf(0L) }
+     val applyFsr: (Boolean) -> Unit = { on ->
+@@ -1083,7 +1087,7 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+                             if (controls.showSessionTime) sessionSeconds else null,
+                         ),
+                     )
+-                    if (padVisible) XcloudTouchPad(pad, touchLayout, editLayout)
++                    if (padVisible) XcloudTouchPad(pad, touchLayout, editLayout, padAppearance)
+                     if (editLayout) {
+                         XcloudLayoutEditOverlay(onDone = { editLayout = false }, onReset = { touchLayout.reset() })
+                     }
+@@ -1112,6 +1116,15 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+                                 padVisible = show
+                                 prefs.edit().putBoolean("pad_visible", show).apply()
+                             },
++                            padScale = padAppearance.scale,
++                            onPadScaleChange = { value ->
++                                padAppearance = padAppearance.copy(scale = XcloudPadAppearance.normalizeScale(value))
++                            },
++                            padOpacity = padAppearance.opacity,
++                            onPadOpacityChange = { value ->
++                                padAppearance = padAppearance.copy(opacity = XcloudPadAppearance.normalizeOpacity(value))
++                            },
++                            onPadAppearanceCommit = { XcloudStreamPrefs.savePadAppearance(prefs, padAppearance) },
+                             onScreenshot = {
+                                 showSettings = false
+                                 captureController.capture()
+@@ -1125,7 +1138,11 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+                                 showSettings = false
+                                 editLayout = true
+                             },
+-                            onResetLayout = { touchLayout.reset() },
++                            onResetLayout = {
++                                touchLayout.reset()
++                                padAppearance = XcloudPadAppearance()
++                                XcloudStreamPrefs.resetPadAppearance(prefs)
++                            },
+                             onClose = { showSettings = false },
+                             modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp, bottom = 8.dp),
+                         )
+@@ -1316,7 +1333,23 @@ private fun PadGroup(id: String, env: PadLayoutEnv, modifier: Modifier = Modifie
+ }
+ 
+ @Composable
+-private fun XcloudTouchPad(pad: XcloudVirtualPad, layout: XcloudTouchLayoutState, editing: Boolean) {
++private fun XcloudTouchPad(
++    pad: XcloudVirtualPad,
++    layout: XcloudTouchLayoutState,
++    editing: Boolean,
++    appearance: XcloudPadAppearance = XcloudPadAppearance(),
++) {
++    val base = LocalDensity.current
++    val scaled = remember(base, appearance.scale) { Density(base.density * appearance.scale, base.fontScale) }
++    CompositionLocalProvider(LocalDensity provides scaled) {
++        Box(Modifier.fillMaxSize().alpha(if (editing) 1f else appearance.opacity)) {
++            XcloudTouchPadBody(pad, layout, editing)
++        }
++    }
++}
++
++@Composable
++private fun XcloudTouchPadBody(pad: XcloudVirtualPad, layout: XcloudTouchLayoutState, editing: Boolean) {
+     // A control removed mid-press never sees its release, so let go of everything on the way out.
+     DisposableEffect(pad) { onDispose { pad.reset() } }
+     BoxWithConstraints(Modifier.fillMaxSize()) {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+index b1d15e4..77f2471 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+@@ -36,6 +36,23 @@ internal object XcloudStreamPrefs {
+         prefs.edit().putBoolean(XcloudStreamKeys.HUD_SESSION_TIME, show).apply()
+     }
+ 
++    fun loadPadAppearance(prefs: SharedPreferences): XcloudPadAppearance = XcloudPadAppearance(
++        scale = prefs.getFloat(XcloudStreamKeys.PAD_SCALE, XcloudPadAppearance.DEFAULT_SCALE),
++        opacity = prefs.getFloat(XcloudStreamKeys.PAD_OPACITY, XcloudPadAppearance.DEFAULT_OPACITY),
++    ).normalized()
++
++    fun savePadAppearance(prefs: SharedPreferences, appearance: XcloudPadAppearance) {
++        val clean = appearance.normalized()
++        prefs.edit()
++            .putFloat(XcloudStreamKeys.PAD_SCALE, clean.scale)
++            .putFloat(XcloudStreamKeys.PAD_OPACITY, clean.opacity)
++            .apply()
++    }
++
++    fun resetPadAppearance(prefs: SharedPreferences) {
++        prefs.edit().remove(XcloudStreamKeys.PAD_SCALE).remove(XcloudStreamKeys.PAD_OPACITY).apply()
++    }
++
+     fun saveResolution(prefs: SharedPreferences, resolution: XcloudResolution) {
+         prefs.edit().putString(XcloudStreamKeys.RESOLUTION, resolution.prefValue).apply()
+     }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+index 41e20a8..94a89a1 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+@@ -82,6 +82,29 @@ internal data class XcloudControlSettings(
+     val showSessionTime: Boolean = true,
+ )
+ 
++internal data class XcloudPadAppearance(
++    val scale: Float = DEFAULT_SCALE,
++    val opacity: Float = DEFAULT_OPACITY,
++) {
++    fun normalized(): XcloudPadAppearance =
++        copy(scale = normalizeScale(scale), opacity = normalizeOpacity(opacity))
++
++    companion object {
++        const val DEFAULT_SCALE = 1f
++        const val MIN_SCALE = 0.7f
++        const val MAX_SCALE = 1.3f
++        const val DEFAULT_OPACITY = 1f
++        const val MIN_OPACITY = 0.3f
++        const val MAX_OPACITY = 1f
++
++        fun normalizeScale(value: Float): Float =
++            if (value.isNaN()) DEFAULT_SCALE else value.coerceIn(MIN_SCALE, MAX_SCALE)
++
++        fun normalizeOpacity(value: Float): Float =
++            if (value.isNaN()) DEFAULT_OPACITY else value.coerceIn(MIN_OPACITY, MAX_OPACITY)
++    }
++}
++
+ /** Nama kunci di file prefs `opennow_xcloud`. Awalan `auth_` sengaja tidak dipakai: logout hanya menghapus `auth_`. */
+ internal object XcloudStreamKeys {
+     const val RESOLUTION = "stream_resolution"
+@@ -91,6 +114,8 @@ internal object XcloudStreamKeys {
+     const val REGION = "stream_region"
+     const val HUD_MODE = "stream_hud_mode"
+     const val HUD_SESSION_TIME = "stream_hud_session_time"
++    const val PAD_SCALE = "stream_pad_scale"
++    const val PAD_OPACITY = "stream_pad_opacity"
+     const val TOUCH_PREFIX = "touch_"
+ 
+     fun touchKey(id: String, axis: Char): String = "$TOUCH_PREFIX${id}_$axis"
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+index ee10dfd..b313517 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+@@ -259,6 +259,11 @@ internal fun XcloudInGameSettingsPanel(
+     onSessionTimeChange: (Boolean) -> Unit,
+     padVisible: Boolean,
+     onPadVisibleChange: (Boolean) -> Unit,
++    padScale: Float,
++    onPadScaleChange: (Float) -> Unit,
++    padOpacity: Float,
++    onPadOpacityChange: (Float) -> Unit,
++    onPadAppearanceCommit: () -> Unit,
+     onScreenshot: () -> Unit,
+     onExit: () -> Unit,
+     onEditLayout: () -> Unit,
+@@ -327,6 +332,32 @@ internal fun XcloudInGameSettingsPanel(
+                 colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = PadAccent),
+             )
+         }
++        Text(
++            "Ukuran ${(padScale * 100f).roundToInt()}%",
++            color = if (padVisible) PadGlyph else PadGlyph.copy(alpha = 0.45f),
++            fontSize = 13.sp,
++        )
++        Slider(
++            value = padScale,
++            onValueChange = onPadScaleChange,
++            onValueChangeFinished = onPadAppearanceCommit,
++            enabled = padVisible,
++            valueRange = XcloudPadAppearance.MIN_SCALE..XcloudPadAppearance.MAX_SCALE,
++            colors = SliderDefaults.colors(thumbColor = PadAccent, activeTrackColor = PadAccent),
++        )
++        Text(
++            "Opacity ${(padOpacity * 100f).roundToInt()}%",
++            color = if (padVisible) PadGlyph else PadGlyph.copy(alpha = 0.45f),
++            fontSize = 13.sp,
++        )
++        Slider(
++            value = padOpacity,
++            onValueChange = onPadOpacityChange,
++            onValueChangeFinished = onPadAppearanceCommit,
++            enabled = padVisible,
++            valueRange = XcloudPadAppearance.MIN_OPACITY..XcloudPadAppearance.MAX_OPACITY,
++            colors = SliderDefaults.colors(thumbColor = PadAccent, activeTrackColor = PadAccent),
++        )
+         Button(
+             onClick = onScreenshot,
+             colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.16f), contentColor = Color.White),
