@@ -1,0 +1,674 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index 01ef9dd..a42828c 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -4,12 +4,16 @@ import android.annotation.SuppressLint
+ import android.content.Context
+ import android.content.pm.ActivityInfo
+ import android.graphics.Bitmap
++import android.hardware.input.InputManager
+ import android.media.AudioManager
+ import android.os.Build
+ import android.os.Bundle
+ import android.os.Handler
+ import android.os.Looper
+ import android.os.SystemClock
++import android.view.InputDevice
++import android.view.KeyEvent
++import android.view.MotionEvent
+ import android.view.PixelCopy
+ import android.view.WindowManager
+ import android.webkit.CookieManager
+@@ -160,9 +164,27 @@ class XcloudActivity : ComponentActivity() {
+         super.onDestroy()
+     }
+ 
++    /** Pemutar native memasang ini selama aktif; null untuk pemutar WebView dan saat layar ditutup. */
++    internal var gamepadListener: XcloudGamepadListener? = null
++
++    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
++        if (gamepadListener?.onKey(event) == true) return true
++        return super.dispatchKeyEvent(event)
++    }
++
++    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
++        if (gamepadListener?.onMotion(ev) == true) return true
++        return super.dispatchGenericMotionEvent(ev)
++    }
++
++    override fun onPause() {
++        gamepadListener?.reset()
++        super.onPause()
++    }
++
+     override fun onWindowFocusChanged(hasFocus: Boolean) {
+         super.onWindowFocusChanged(hasFocus)
+-        if (hasFocus) hideSystemBars()
++        if (hasFocus) hideSystemBars() else gamepadListener?.reset()
+     }
+ 
+     private fun hideSystemBars() {
+@@ -182,6 +204,13 @@ class XcloudActivity : ComponentActivity() {
+ }
+ 
+ /** Kept by name in proguard-rules.pro: R8 would otherwise strip the @JavascriptInterface method. */
++/** Hook gamepad fisik dari [XcloudActivity]; true berarti event dikonsumsi dan tidak diteruskan ke Android/Compose. */
++internal interface XcloudGamepadListener {
++    fun onKey(event: KeyEvent): Boolean
++    fun onMotion(event: MotionEvent): Boolean
++    fun reset()
++}
++
+ class XcloudBridge(private val sink: (Int) -> Unit) {
+     private val main = Handler(Looper.getMainLooper())
+ 
+@@ -863,10 +892,10 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+     val captureController = rememberXcloudCapture(title ?: "xCloud", grabBitmap = { native.captureFrame() })
+     val capturing = captureController.capturing
+     val webRtcPeer = native.peer.value
++    // Pad sentuh dan gamepad fisik digabung di mixer (tombol di-OR, analog fisik menang bila tidak nol), lalu dikirim sekali.
++    val mixer = remember { XcloudPadMixer { frame -> native.peer.value?.sendGamepad(frame) } }
+     val pad = remember {
+-        XcloudVirtualPad { mask, lx, ly, rx, ry ->
+-            native.peer.value?.sendGamepad(XcloudInput.frameFromStandardPad(mask, lx, ly, rx, ry))
+-        }
++        XcloudVirtualPad { mask, lx, ly, rx, ry -> mixer.virtual(mask, lx, ly, rx, ry) }
+     }
+     val touchLayout = remember { XcloudTouchLayoutState(prefs) }
+     var fsrEnabled by remember { mutableStateOf(native.streamSettings.fsrEnabled) }
+@@ -932,6 +961,51 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+     }
+     // Masuk mode ubah posisi: lepas semua tombol yang sedang tertekan supaya tidak ada input yang tersangkut.
+     LaunchedEffect(editLayout) { if (editLayout) pad.reset() }
++    // Gamepad fisik hanya dikirim ke game saat stream tampil dan tidak ada panel/mode edit. Selain itu event dibiarkan
++    // lewat supaya D-pad dan A tetap menavigasi layar loading, panel pengaturan, dan tombol Back menutup panel.
++    val gamepadActive = streaming && !showSettings && !editLayout
++    val gamepadActiveState = rememberUpdatedState(gamepadActive)
++    LaunchedEffect(gamepadActive) { if (!gamepadActive) mixer.resetPhysical() }
++    DisposableEffect(activity) {
++        val listener = object : XcloudGamepadListener {
++            override fun onKey(event: KeyEvent): Boolean {
++                if (!gamepadActiveState.value || !event.isXcloudGamepadEvent()) return false
++                val code = XcloudPhysicalPad.resolveKeyCode(event.keyCode, event.scanCode)
++                if (!XcloudPhysicalPad.isGamepadKey(code)) return false
++                // Selalu konsumsi (juga BUTTON_B), supaya Android tidak mengubahnya jadi KEYCODE_BACK; repeat tidak dikirim.
++                if (event.repeatCount > 0) return true
++                when (event.action) {
++                    KeyEvent.ACTION_DOWN -> mixer.key(code, true)
++                    KeyEvent.ACTION_UP -> mixer.key(code, false)
++                }
++                return true
++            }
++
++            override fun onMotion(event: MotionEvent): Boolean {
++                if (!gamepadActiveState.value || event.actionMasked != MotionEvent.ACTION_MOVE) return false
++                if (!event.isXcloudJoystickMotion()) return false
++                mixer.axes(event.toXcloudAxes())
++                return true
++            }
++
++            override fun reset() = mixer.resetPhysical()
++        }
++        (activity as? XcloudActivity)?.gamepadListener = listener
++        // Gamepad dicabut saat tombol masih ditahan: tidak akan ada ACTION_UP, jadi lepas manual.
++        val inputManager = context.getSystemService(Context.INPUT_SERVICE) as? InputManager
++        val deviceListener = object : InputManager.InputDeviceListener {
++            override fun onInputDeviceAdded(deviceId: Int) = Unit
++            override fun onInputDeviceChanged(deviceId: Int) = Unit
++            override fun onInputDeviceRemoved(deviceId: Int) = mixer.resetPhysical()
++        }
++        inputManager?.registerInputDeviceListener(deviceListener, main)
++        onDispose {
++            inputManager?.unregisterInputDeviceListener(deviceListener)
++            val owner = activity as? XcloudActivity
++            if (owner?.gamepadListener === listener) owner.gamepadListener = null
++            mixer.resetPhysical()
++        }
++    }
+     DisposableEffect(Unit) {
+         onDispose {
+             pad.reset()
+@@ -1036,6 +1110,39 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+     }
+ }
+ 
++/** Event tombol dari gamepad/joystick sungguhan; D-pad dari keyboard atau remote TV tidak ikut. Filter yang sama dengan GFN. */
++private fun KeyEvent.isXcloudGamepadEvent(): Boolean =
++    (source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
++        (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
++        AndroidControllerInput.isControllerEvent(source, deviceId)
++
++private fun MotionEvent.isXcloudJoystickMotion(): Boolean =
++    (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
++        AndroidControllerInput.isControllerEvent(source, deviceId)
++
++private fun MotionEvent.toXcloudAxes(): XcloudPhysicalAxes {
++    val dev = device
++    fun has(axis: Int) = dev != null && (dev.getMotionRange(axis, source) != null || dev.getMotionRange(axis) != null)
++    return XcloudPhysicalAxes(
++        x = getAxisValue(MotionEvent.AXIS_X),
++        y = getAxisValue(MotionEvent.AXIS_Y),
++        z = getAxisValue(MotionEvent.AXIS_Z),
++        rz = getAxisValue(MotionEvent.AXIS_RZ),
++        rx = getAxisValue(MotionEvent.AXIS_RX),
++        ry = getAxisValue(MotionEvent.AXIS_RY),
++        hatX = getAxisValue(MotionEvent.AXIS_HAT_X),
++        hatY = getAxisValue(MotionEvent.AXIS_HAT_Y),
++        lTrigger = getAxisValue(MotionEvent.AXIS_LTRIGGER),
++        brake = getAxisValue(MotionEvent.AXIS_BRAKE),
++        rTrigger = getAxisValue(MotionEvent.AXIS_RTRIGGER),
++        gas = getAxisValue(MotionEvent.AXIS_GAS),
++        hasLeftPair = has(MotionEvent.AXIS_X) && has(MotionEvent.AXIS_Y),
++        hasHatPair = has(MotionEvent.AXIS_HAT_X) && has(MotionEvent.AXIS_HAT_Y),
++        hasAnalogLt = has(MotionEvent.AXIS_LTRIGGER) || has(MotionEvent.AXIS_BRAKE),
++        hasAnalogRt = has(MotionEvent.AXIS_RTRIGGER) || has(MotionEvent.AXIS_GAS),
++    )
++}
++
+ /** The same FPS pill as the WebView player, or the Machlator pill when it is on; fed by the video track's frame count. */
+ @Composable
+ private fun BoxScope.XcloudNativeHud(settings: AppSettings?, fps: Int, pillText: String = "$fps FPS") {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudPhysicalPad.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudPhysicalPad.kt
+new file mode 100644
+index 0000000..f1b008e
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudPhysicalPad.kt
+@@ -0,0 +1,298 @@
++package com.opencloudgaming.opennow
++
++import kotlin.math.abs
++import kotlin.math.max
++import kotlin.math.sqrt
++
++/**
++ * Gamepad fisik untuk stream xCloud native. Murni JVM (tanpa tipe Android) supaya bisa dites langsung.
++ *
++ * Mapping, deadzone, pemilihan axis, dan polaritas mengikuti handler gamepad GFN (Streaming.kt, StreamInputRouting.kt,
++ * PhysicalInputSettings.kt), tetapi hasilnya memakai indeks bit "Gamepad API" yang sama dengan XcloudVirtualPad
++ * (PAD_A..PAD_GUIDE) dan masuk lewat [XcloudInput.frameFromStandardPad].
++ */
++
++/** Nilai mentah satu MotionEvent joystick. Hat -1/0/1, trigger 0..1 (brake/gas boleh -1..1 seperti GFN). */
++internal data class XcloudPhysicalAxes(
++    val x: Float = 0f,
++    val y: Float = 0f,
++    val z: Float = 0f,
++    val rz: Float = 0f,
++    val rx: Float = 0f,
++    val ry: Float = 0f,
++    val hatX: Float = 0f,
++    val hatY: Float = 0f,
++    val lTrigger: Float = 0f,
++    val brake: Float = 0f,
++    val rTrigger: Float = 0f,
++    val gas: Float = 0f,
++    /** Perangkat punya pasangan axis X/Y (analog kiri). */
++    val hasLeftPair: Boolean = true,
++    /** Perangkat punya pasangan hat X/Y. */
++    val hasHatPair: Boolean = false,
++    /** Perangkat melaporkan LTRIGGER atau BRAKE; bila tidak, trigger diambil dari tombol L2 digital. */
++    val hasAnalogLt: Boolean = false,
++    val hasAnalogRt: Boolean = false,
++)
++
++internal class XcloudPhysicalPad {
++    private var keyMask = 0
++    private var hatMask = 0
++    private var lx = 0f
++    private var ly = 0f
++    private var rx = 0f
++    private var ry = 0f
++    private var ltAnalog = 0f
++    private var rtAnalog = 0f
++    private var ltKey = false
++    private var rtKey = false
++
++    /** Bit tombol (indeks PAD_*) kecuali LT/RT, yang dibawa terpisah sebagai nilai trigger. */
++    val mask: Int get() = (keyMask or hatMask) and TRIGGER_BITS.inv()
++    val leftX: Float get() = lx
++    val leftY: Float get() = ly
++    val rightX: Float get() = rx
++    val rightY: Float get() = ry
++    val leftTrigger: Float get() = if (ltKey) 1f else ltAnalog
++    val rightTrigger: Float get() = if (rtKey) 1f else rtAnalog
++
++    val active: Boolean
++        get() = mask != 0 || lx != 0f || ly != 0f || rx != 0f || ry != 0f || leftTrigger != 0f || rightTrigger != 0f
++
++    /** Update tombol. Mengembalikan true bila keadaan berubah (perlu mengirim frame baru). */
++    fun onKey(keyCode: Int, down: Boolean): Boolean {
++        when (keyCode) {
++            KEYCODE_BUTTON_L2 -> return setIf(ltKey, down) { ltKey = it }
++            KEYCODE_BUTTON_R2 -> return setIf(rtKey, down) { rtKey = it }
++        }
++        val bit = bitForKeyCode(keyCode)
++        if (bit < 0) return false
++        val next = if (down) keyMask or (1 shl bit) else keyMask and (1 shl bit).inv()
++        if (next == keyMask) return false
++        keyMask = next
++        return true
++    }
++
++    /** Update dari satu MotionEvent joystick. Mengembalikan true bila ada nilai yang berubah. */
++    fun onAxes(axes: XcloudPhysicalAxes): Boolean {
++        // Analog kanan: Z/RZ bila aktif atau RX/RY tidak aktif (default), selain itu RX/RY.
++        val rightUsesZRz = pairActive(axes.z, axes.rz) || !pairActive(axes.rx, axes.ry)
++        val rawRx = if (rightUsesZRz) axes.z else axes.rx
++        val rawRy = if (rightUsesZRz) axes.rz else axes.ry
++        // Hat jadi analog kiri hanya untuk perangkat tanpa X/Y; selain itu hat adalah D-pad.
++        val hatAsLeft = !axes.hasLeftPair && axes.hasHatPair && pairActive(axes.hatX, axes.hatY)
++        val rawLx = if (hatAsLeft) axes.hatX else axes.x
++        val rawLy = if (hatAsLeft) axes.hatY else axes.y
++
++        val leftScale = stickScale(rawLx, rawLy)
++        val rightScale = stickScale(rawRx, rawRy)
++        val nextLx = quantize(rawLx * leftScale)
++        val nextLy = quantize(rawLy * leftScale)
++        val nextRx = quantize(rawRx * rightScale)
++        val nextRy = quantize(rawRy * rightScale)
++
++        val nextHat = if (hatAsLeft) 0 else hatMask(axes.hatX, axes.hatY)
++        val ltRaw = if (axes.hasAnalogLt) max(axes.lTrigger, normalizeTrigger(axes.brake)) else 0f
++        val rtRaw = if (axes.hasAnalogRt) max(axes.rTrigger, normalizeTrigger(axes.gas)) else 0f
++        val nextLt = quantizeTrigger(ltRaw)
++        val nextRt = quantizeTrigger(rtRaw)
++
++        val changed = nextLx != lx || nextLy != ly || nextRx != rx || nextRy != ry ||
++            nextHat != hatMask || nextLt != ltAnalog || nextRt != rtAnalog
++        lx = nextLx
++        ly = nextLy
++        rx = nextRx
++        ry = nextRy
++        hatMask = nextHat
++        ltAnalog = nextLt
++        rtAnalog = nextRt
++        return changed
++    }
++
++    /** Lepas semuanya (pause, hilang fokus, panel dibuka, perangkat dicabut). Mengembalikan true bila ada yang aktif. */
++    fun reset(): Boolean {
++        val was = active || ltKey || rtKey
++        keyMask = 0
++        hatMask = 0
++        lx = 0f
++        ly = 0f
++        rx = 0f
++        ry = 0f
++        ltAnalog = 0f
++        rtAnalog = 0f
++        ltKey = false
++        rtKey = false
++        return was
++    }
++
++    private inline fun setIf(current: Boolean, next: Boolean, assign: (Boolean) -> Unit): Boolean {
++        if (current == next) return false
++        assign(next)
++        return true
++    }
++
++    companion object {
++        const val KEYCODE_DPAD_UP = 19
++        const val KEYCODE_DPAD_DOWN = 20
++        const val KEYCODE_DPAD_LEFT = 21
++        const val KEYCODE_DPAD_RIGHT = 22
++        const val KEYCODE_BUTTON_A = 96
++        const val KEYCODE_BUTTON_B = 97
++        const val KEYCODE_BUTTON_X = 99
++        const val KEYCODE_BUTTON_Y = 100
++        const val KEYCODE_BUTTON_L1 = 102
++        const val KEYCODE_BUTTON_R1 = 103
++        const val KEYCODE_BUTTON_L2 = 104
++        const val KEYCODE_BUTTON_R2 = 105
++        const val KEYCODE_BUTTON_THUMBL = 106
++        const val KEYCODE_BUTTON_THUMBR = 107
++        const val KEYCODE_BUTTON_START = 108
++        const val KEYCODE_BUTTON_SELECT = 109
++        const val KEYCODE_BUTTON_MODE = 110
++        const val KEYCODE_BUTTON_1 = 188
++        const val KEYCODE_BUTTON_16 = 203
++
++        /** Deadzone radial analog, sama dengan PhysicalInputSettings.stickDeadZone di GFN. */
++        const val STICK_DEADZONE = 0.15f
++        const val HAT_THRESHOLD = 0.5f
++        private const val AXIS_NOISE = 0.001f
++        private const val TRIGGER_BITS = (1 shl 6) or (1 shl 7)
++        private const val SCAN_THUMBL = 317
++        private const val SCAN_THUMBR = 318
++
++        /** KEYCODE_UNKNOWN dengan scan code klik stick dipetakan seperti GamepadButtonMapping.resolveKeyCode di GFN. */
++        fun resolveKeyCode(keyCode: Int, scanCode: Int): Int = when {
++            keyCode != 0 -> keyCode
++            scanCode == SCAN_THUMBL -> KEYCODE_BUTTON_THUMBL
++            scanCode == SCAN_THUMBR -> KEYCODE_BUTTON_THUMBR
++            else -> keyCode
++        }
++
++        /** Indeks bit PAD_* untuk tombol gamepad, atau -1. L2/R2 sengaja -1: ditangani sebagai trigger. */
++        fun bitForKeyCode(keyCode: Int): Int = when (keyCode) {
++            KEYCODE_BUTTON_A -> 0
++            KEYCODE_BUTTON_B -> 1
++            KEYCODE_BUTTON_X -> 2
++            KEYCODE_BUTTON_Y -> 3
++            KEYCODE_BUTTON_L1 -> 4
++            KEYCODE_BUTTON_R1 -> 5
++            KEYCODE_BUTTON_SELECT -> 8
++            KEYCODE_BUTTON_START -> 9
++            KEYCODE_BUTTON_THUMBL -> 10
++            KEYCODE_BUTTON_THUMBR -> 11
++            KEYCODE_DPAD_UP -> 12
++            KEYCODE_DPAD_DOWN -> 13
++            KEYCODE_DPAD_LEFT -> 14
++            KEYCODE_DPAD_RIGHT -> 15
++            KEYCODE_BUTTON_MODE -> 16
++            else -> -1
++        }
++
++        /**
++         * Tombol yang harus dikonsumsi saat stream aktif supaya Android tidak mengubahnya jadi Back/DPAD_CENTER:
++         * semua tombol terpetakan, L2/R2, BUTTON_C/Z, BUTTON_1..16 (fallback DPAD_CENTER, seperti GFN).
++         */
++        fun isGamepadKey(keyCode: Int): Boolean =
++            bitForKeyCode(keyCode) >= 0 ||
++                keyCode == KEYCODE_BUTTON_L2 || keyCode == KEYCODE_BUTTON_R2 ||
++                keyCode in KEYCODE_BUTTON_A..KEYCODE_BUTTON_MODE ||
++                keyCode in KEYCODE_BUTTON_1..KEYCODE_BUTTON_16
++
++        /** Deadzone radial lalu skala ulang ke 0..1, persis PhysicalInputSettings.stickScale (sudah dibagi magnitudo). */
++        fun stickScale(x: Float, y: Float, deadzone: Float = STICK_DEADZONE): Float {
++            val magnitude = sqrt((x * x + y * y).toDouble()).toFloat()
++            if (!magnitude.isFinite() || magnitude <= deadzone) return 0f
++            return ((magnitude - deadzone) / (1f - deadzone)).coerceIn(0f, 1f) / magnitude
++        }
++
++        /** Sama dengan normalizeTriggerAxis GFN: BRAKE/GAS bisa -1..1 pada beberapa perangkat. */
++        fun normalizeTrigger(value: Float): Float =
++            if (value < 0f) ((value + 1f) / 2f).coerceIn(0f, 1f) else value.coerceIn(0f, 1f)
++
++        fun hatMask(hatX: Float, hatY: Float): Int {
++            var mask = 0
++            if (hatY <= -HAT_THRESHOLD) mask = mask or (1 shl 12)
++            if (hatY >= HAT_THRESHOLD) mask = mask or (1 shl 13)
++            if (hatX <= -HAT_THRESHOLD) mask = mask or (1 shl 14)
++            if (hatX >= HAT_THRESHOLD) mask = mask or (1 shl 15)
++            return mask
++        }
++
++        private fun pairActive(a: Float, b: Float) = abs(a) > AXIS_NOISE || abs(b) > AXIS_NOISE
++
++        private fun quantize(value: Float): Float {
++            if (!value.isFinite()) return 0f
++            return Math.round(value.coerceIn(-1f, 1f) * 256f) / 256f
++        }
++
++        private fun quantizeTrigger(value: Float): Float {
++            if (!value.isFinite()) return 0f
++            return Math.round(value.coerceIn(0f, 1f) * 64f) / 64f
++        }
++    }
++}
++
++/**
++ * Menggabungkan pad sentuh (virtual) dan gamepad fisik jadi satu aliran frame. Keduanya tidak saling menimpa:
++ * tombol di-OR, analog dipilih dari fisik bila tidak nol (setelah deadzone), trigger diambil yang terbesar.
++ * Frame identik dengan yang terakhir dikirim tidak dikirim ulang.
++ */
++internal class XcloudPadMixer(private val sink: (XcloudPadFrame) -> Unit) {
++    val physical = XcloudPhysicalPad()
++    private var vMask = 0
++    private var vlx = 0f
++    private var vly = 0f
++    private var vrx = 0f
++    private var vry = 0f
++    private var last: XcloudPadFrame? = null
++
++    /** Dipanggil XcloudVirtualPad setiap ada perubahan. */
++    fun virtual(mask: Int, lx: Float, ly: Float, rx: Float, ry: Float) {
++        vMask = mask
++        vlx = lx
++        vly = ly
++        vrx = rx
++        vry = ry
++        emit()
++    }
++
++    fun key(keyCode: Int, down: Boolean) {
++        if (physical.onKey(keyCode, down)) emit()
++    }
++
++    fun axes(axes: XcloudPhysicalAxes) {
++        if (physical.onAxes(axes)) emit()
++    }
++
++    /** Lepas semua input fisik dan kirim frame pembaruan bila memang ada yang berubah. */
++    fun resetPhysical() {
++        if (physical.reset()) emit()
++    }
++
++    fun frame(): XcloudPadFrame = combine(vMask, vlx, vly, vrx, vry, physical)
++
++    private fun emit() {
++        val next = frame()
++        if (next == last) return
++        last = next
++        sink(next)
++    }
++
++    companion object {
++        fun combine(vMask: Int, vlx: Float, vly: Float, vrx: Float, vry: Float, physical: XcloudPhysicalPad): XcloudPadFrame {
++            val leftPhysical = physical.leftX != 0f || physical.leftY != 0f
++            val rightPhysical = physical.rightX != 0f || physical.rightY != 0f
++            val base = XcloudInput.frameFromStandardPad(
++                vMask or physical.mask,
++                if (leftPhysical) physical.leftX else vlx,
++                if (leftPhysical) physical.leftY else vly,
++                if (rightPhysical) physical.rightX else vrx,
++                if (rightPhysical) physical.rightY else vry,
++            )
++            return base.copy(
++                leftTrigger = max(base.leftTrigger, physical.leftTrigger),
++                rightTrigger = max(base.rightTrigger, physical.rightTrigger),
++            )
++        }
++    }
++}
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudPhysicalPadTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudPhysicalPadTest.kt
+new file mode 100644
+index 0000000..197d677
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudPhysicalPadTest.kt
+@@ -0,0 +1,194 @@
++package com.opencloudgaming.opennow
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class XcloudPhysicalPadTest {
++    private val eps = 0.0001f
++
++    @Test
++    fun stickInsideDeadzoneIsZeroAndOutsideIsRescaled() {
++        val pad = XcloudPhysicalPad()
++        pad.onAxes(XcloudPhysicalAxes(x = 0.10f, y = -0.10f))
++        assertEquals(0f, pad.leftX, 0f)
++        assertEquals(0f, pad.leftY, 0f)
++        // Penuh ke kanan tetap 1.0, setengah (0.575) jatuh di tengah rentang 0.15..1.0 => 0.5.
++        pad.onAxes(XcloudPhysicalAxes(x = 1f))
++        assertEquals(1f, pad.leftX, eps)
++        pad.onAxes(XcloudPhysicalAxes(x = 0.575f))
++        assertEquals(0.5f, pad.leftX, 0.01f)
++    }
++
++    @Test
++    fun leftYKeepsAndroidPolarityLikeVirtualStick() {
++        val pad = XcloudPhysicalPad()
++        // Android: atas negatif, bawah positif. PadStick virtual memakai konvensi yang sama (XcloudInput membaliknya).
++        pad.onAxes(XcloudPhysicalAxes(y = -1f))
++        assertEquals(-1f, pad.leftY, eps)
++        pad.onAxes(XcloudPhysicalAxes(y = 1f))
++        assertEquals(1f, pad.leftY, eps)
++    }
++
++    @Test
++    fun rightStickUsesZRzAndFallsBackToRxRy() {
++        val pad = XcloudPhysicalPad()
++        pad.onAxes(XcloudPhysicalAxes(z = 1f))
++        assertEquals(1f, pad.rightX, eps)
++        pad.onAxes(XcloudPhysicalAxes(rz = -1f))
++        assertEquals(0f, pad.rightX, eps)
++        assertEquals(-1f, pad.rightY, eps)
++        // Z/RZ diam dan RX/RY aktif: pakai RX/RY.
++        pad.onAxes(XcloudPhysicalAxes(rx = -1f))
++        assertEquals(-1f, pad.rightX, eps)
++        // Keduanya aktif: Z/RZ menang, seperti GFN.
++        pad.onAxes(XcloudPhysicalAxes(z = 1f, rx = -1f))
++        assertEquals(1f, pad.rightX, eps)
++    }
++
++    @Test
++    fun hatBecomesDpadAndReleases() {
++        val pad = XcloudPhysicalPad()
++        assertTrue(pad.onAxes(XcloudPhysicalAxes(hatX = -1f, hatY = -1f, hasHatPair = true)))
++        assertEquals((1 shl 12) or (1 shl 14), pad.mask)
++        assertTrue(pad.onAxes(XcloudPhysicalAxes(hatX = 1f, hatY = 1f, hasHatPair = true)))
++        assertEquals((1 shl 13) or (1 shl 15), pad.mask)
++        assertTrue(pad.onAxes(XcloudPhysicalAxes(hasHatPair = true)))
++        assertEquals(0, pad.mask)
++        // Hat di bawah 0.5 tidak menekan apa pun.
++        assertFalse(pad.onAxes(XcloudPhysicalAxes(hatX = 0.4f, hasHatPair = true)))
++    }
++
++    @Test
++    fun hatDrivesLeftStickOnlyWhenDeviceHasNoXyPair() {
++        val pad = XcloudPhysicalPad()
++        pad.onAxes(XcloudPhysicalAxes(hatX = 1f, hasLeftPair = false, hasHatPair = true))
++        assertEquals(1f, pad.leftX, eps)
++        assertEquals(0, pad.mask)
++    }
++
++    @Test
++    fun triggersPreferAnalogAndNormalizeBrakeGas() {
++        val pad = XcloudPhysicalPad()
++        pad.onAxes(XcloudPhysicalAxes(lTrigger = 0.5f, hasAnalogLt = true, rTrigger = 1f, hasAnalogRt = true))
++        assertEquals(0.5f, pad.leftTrigger, 0.02f)
++        assertEquals(1f, pad.rightTrigger, eps)
++        // BRAKE negatif dinormalisasi (v + 1) / 2 seperti GFN: -1 = lepas, -0.5 = 0.25.
++        pad.onAxes(XcloudPhysicalAxes(brake = -1f, hasAnalogLt = true))
++        assertEquals(0f, pad.leftTrigger, eps)
++        pad.onAxes(XcloudPhysicalAxes(brake = -0.5f, hasAnalogLt = true))
++        assertEquals(0.25f, pad.leftTrigger, 0.02f)
++        // Perangkat tanpa trigger analog: nilai axis diabaikan.
++        pad.onAxes(XcloudPhysicalAxes(lTrigger = 1f, hasAnalogLt = false))
++        assertEquals(0f, pad.leftTrigger, eps)
++    }
++
++    @Test
++    fun digitalL2R2FallbackSetsFullTriggerAndIsNotAButtonBit() {
++        val pad = XcloudPhysicalPad()
++        assertTrue(pad.onKey(XcloudPhysicalPad.KEYCODE_BUTTON_L2, true))
++        assertEquals(1f, pad.leftTrigger, 0f)
++        assertEquals(0, pad.mask)
++        assertFalse(pad.onKey(XcloudPhysicalPad.KEYCODE_BUTTON_L2, true))
++        assertTrue(pad.onKey(XcloudPhysicalPad.KEYCODE_BUTTON_L2, false))
++        assertEquals(0f, pad.leftTrigger, 0f)
++        pad.onKey(XcloudPhysicalPad.KEYCODE_BUTTON_R2, true)
++        assertEquals(1f, pad.rightTrigger, 0f)
++    }
++
++    @Test
++    fun standardButtonsMapToPadBits() {
++        val expected = mapOf(
++            XcloudPhysicalPad.KEYCODE_BUTTON_A to 0, XcloudPhysicalPad.KEYCODE_BUTTON_B to 1,
++            XcloudPhysicalPad.KEYCODE_BUTTON_X to 2, XcloudPhysicalPad.KEYCODE_BUTTON_Y to 3,
++            XcloudPhysicalPad.KEYCODE_BUTTON_L1 to 4, XcloudPhysicalPad.KEYCODE_BUTTON_R1 to 5,
++            XcloudPhysicalPad.KEYCODE_BUTTON_SELECT to 8, XcloudPhysicalPad.KEYCODE_BUTTON_START to 9,
++            XcloudPhysicalPad.KEYCODE_BUTTON_THUMBL to 10, XcloudPhysicalPad.KEYCODE_BUTTON_THUMBR to 11,
++            XcloudPhysicalPad.KEYCODE_DPAD_UP to 12, XcloudPhysicalPad.KEYCODE_DPAD_DOWN to 13,
++            XcloudPhysicalPad.KEYCODE_DPAD_LEFT to 14, XcloudPhysicalPad.KEYCODE_DPAD_RIGHT to 15,
++            XcloudPhysicalPad.KEYCODE_BUTTON_MODE to 16,
++        )
++        expected.forEach { (code, bit) -> assertEquals("keycode $code", bit, XcloudPhysicalPad.bitForKeyCode(code)) }
++    }
++
++    @Test
++    fun buttonBIsConsumedAsGamepadKeyAndUnmappedNumberedButtonsToo() {
++        assertTrue(XcloudPhysicalPad.isGamepadKey(XcloudPhysicalPad.KEYCODE_BUTTON_B))
++        assertTrue(XcloudPhysicalPad.isGamepadKey(98)) // BUTTON_C
++        assertTrue(XcloudPhysicalPad.isGamepadKey(101)) // BUTTON_Z
++        assertTrue(XcloudPhysicalPad.isGamepadKey(XcloudPhysicalPad.KEYCODE_BUTTON_1))
++        assertFalse(XcloudPhysicalPad.isGamepadKey(4)) // KEYCODE_BACK sistem tidak disentuh
++        assertFalse(XcloudPhysicalPad.isGamepadKey(24)) // VOLUME_UP
++        assertFalse(XcloudPhysicalPad.isGamepadKey(25)) // VOLUME_DOWN
++    }
++
++    @Test
++    fun stickClickScanCodeIsResolvedWhenKeyCodeUnknown() {
++        assertEquals(XcloudPhysicalPad.KEYCODE_BUTTON_THUMBL, XcloudPhysicalPad.resolveKeyCode(0, 317))
++        assertEquals(XcloudPhysicalPad.KEYCODE_BUTTON_THUMBR, XcloudPhysicalPad.resolveKeyCode(0, 318))
++        assertEquals(97, XcloudPhysicalPad.resolveKeyCode(97, 317))
++    }
++
++    @Test
++    fun mixerOrsButtonsAndPrefersPhysicalSticks() {
++        val sent = ArrayList<XcloudPadFrame>()
++        val mixer = XcloudPadMixer { sent += it }
++        mixer.virtual(1 shl 0, 0.3f, 0.3f, 0f, 0f) // virtual A + stick kiri
++        mixer.key(XcloudPhysicalPad.KEYCODE_BUTTON_B, true)
++        assertEquals(XcloudInput.frameFromStandardPad((1 shl 0) or (1 shl 1), 0.3f, 0.3f, 0f, 0f), sent.last())
++        // Stick fisik non-nol menimpa stick virtual; kanan tetap virtual.
++        mixer.virtual(1 shl 0, 0.3f, 0.3f, -0.4f, 0.2f)
++        mixer.axes(XcloudPhysicalAxes(x = 1f))
++        val frame = sent.last()
++        assertEquals(1f, frame.leftX, eps)
++        assertEquals(0f, frame.leftY, eps)
++        assertEquals(-0.4f, frame.rightX, eps)
++        assertEquals(0.2f, frame.rightY, eps)
++        // Fisik kembali ke deadzone: stick virtual muncul lagi.
++        mixer.axes(XcloudPhysicalAxes(x = 0.05f))
++        assertEquals(0.3f, sent.last().leftX, eps)
++    }
++
++    @Test
++    fun mixerDoesNotResendIdenticalFramesAndKeepsAnalogTrigger() {
++        val sent = ArrayList<XcloudPadFrame>()
++        val mixer = XcloudPadMixer { sent += it }
++        mixer.key(XcloudPhysicalPad.KEYCODE_BUTTON_A, true)
++        mixer.key(XcloudPhysicalPad.KEYCODE_BUTTON_A, true)
++        mixer.virtual(0, 0f, 0f, 0f, 0f)
++        assertEquals(1, sent.size)
++        mixer.axes(XcloudPhysicalAxes(rTrigger = 0.5f, hasAnalogRt = true))
++        assertEquals(0.5f, sent.last().rightTrigger, 0.02f)
++        // Trigger virtual penuh menang atas analog fisik yang lebih kecil.
++        mixer.virtual(1 shl 7, 0f, 0f, 0f, 0f)
++        assertEquals(1f, sent.last().rightTrigger, eps)
++    }
++
++    @Test
++    fun resetReleasesEverythingAndSendsOneUpdate() {
++        val sent = ArrayList<XcloudPadFrame>()
++        val mixer = XcloudPadMixer { sent += it }
++        mixer.key(XcloudPhysicalPad.KEYCODE_BUTTON_B, true)
++        mixer.key(XcloudPhysicalPad.KEYCODE_BUTTON_L2, true)
++        mixer.axes(XcloudPhysicalAxes(x = 1f, z = 1f, hatY = -1f, hasHatPair = true))
++        val before = sent.size
++        mixer.resetPhysical()
++        assertEquals(before + 1, sent.size)
++        assertEquals(XcloudPadFrame(), sent.last())
++        assertFalse(mixer.physical.active)
++        // Reset kedua tidak mengirim apa pun.
++        mixer.resetPhysical()
++        assertEquals(before + 1, sent.size)
++    }
++
++    @Test
++    fun resetDoesNotTouchVirtualState() {
++        val sent = ArrayList<XcloudPadFrame>()
++        val mixer = XcloudPadMixer { sent += it }
++        mixer.virtual(1 shl 3, 0f, 0f, 0f, 0f)
++        mixer.key(XcloudPhysicalPad.KEYCODE_BUTTON_B, true)
++        mixer.resetPhysical()
++        assertEquals(XcloudInput.frameFromStandardPad(1 shl 3, 0f, 0f, 0f, 0f), sent.last())
++    }
++}
