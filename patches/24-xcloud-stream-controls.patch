@@ -1,0 +1,318 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index a42828c..c48c912 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -50,7 +50,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.outlined.Close
+ import androidx.compose.material.icons.outlined.PhotoCamera
+-import androidx.compose.material.icons.outlined.Settings
+ import androidx.compose.material.icons.outlined.SportsEsports
+ import androidx.compose.material3.Button
+ import androidx.compose.material3.ButtonDefaults
+@@ -905,6 +904,14 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+     var frameHeight by remember { mutableIntStateOf(0) }
+     var videoMbps by remember { mutableStateOf<Float?>(null) }
+     var fsrActive by remember { mutableStateOf(false) }
++    var controls by remember { mutableStateOf(XcloudStreamPrefs.loadControls(prefs)) }
++    var sessionStartedAt by remember { mutableStateOf(0L) }
++    var sessionSeconds by remember { mutableStateOf(0L) }
++    val applyFsr: (Boolean) -> Unit = { on ->
++        fsrEnabled = on
++        native.fsrDrawer.enabled = on
++        XcloudStreamPrefs.saveFsrEnabled(prefs, on)
++    }
+ 
+     // The whole play runs in this one effect, so leaving the screen cancels a pending queue wait too.
+     LaunchedEffect(Unit) {
+@@ -934,6 +941,7 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+     LaunchedEffect(streaming) {
+         if (!streaming) return@LaunchedEffect
+         native.frameCounter.frames.set(0)
++        if (sessionStartedAt == 0L) sessionStartedAt = SystemClock.elapsedRealtime()
+         var last = SystemClock.elapsedRealtime()
+         var lastStatsAt = 0L
+         var lastBytes = -1L
+@@ -944,6 +952,7 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+             val frames = native.frameCounter.frames.getAndSet(0)
+             fps = (frames * 1000f / (now - last).coerceAtLeast(1L)).roundToInt()
+             last = now
++            sessionSeconds = (now - sessionStartedAt) / 1000L
+             fsrActive = native.fsrDrawer.enabled && native.fsrDrawer.active
+             // Diagnostik ringkas: resolusi frame dan laju terima dari getStats, tiap ~2 detik di luar thread utama.
+             if (now - lastStatsAt >= XCLOUD_STATS_INTERVAL_MS) {
+@@ -1013,11 +1022,15 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+         }
+     }
+     BackHandler {
+-        val now = System.currentTimeMillis()
+-        if (now - lastBack < 2000L) onExit()
+-        else {
+-            lastBack = now
+-            Toast.makeText(context, "Tekan Back sekali lagi untuk keluar dari xCloud", Toast.LENGTH_SHORT).show()
++        if (streaming) {
++            showSettings = true
++        } else {
++            val now = System.currentTimeMillis()
++            if (now - lastBack < 2000L) onExit()
++            else {
++                lastBack = now
++                Toast.makeText(context, "Tekan Back sekali lagi untuk keluar dari xCloud", Toast.LENGTH_SHORT).show()
++            }
+         }
+     }
+     BackHandler(enabled = editLayout || showSettings) {
+@@ -1058,20 +1071,18 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+             )
+             XcloudNativeState.Streaming -> {
+                 if (!capturing) {
+-                    XcloudNativeHud(hudSettings, fps, XcloudDiagnostics.pillText(fps, frameHeight, videoMbps, fsrActive))
+-                    Row(
+-                        Modifier.align(Alignment.TopCenter).padding(top = 6.dp).clip(RoundedCornerShape(50))
+-                            .background(PadGlass.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp),
+-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+-                    ) {
+-                        BarButton(Icons.Outlined.SportsEsports, "Kontrol sentuh", padVisible) {
+-                            padVisible = !padVisible
+-                            prefs.edit().putBoolean("pad_visible", padVisible).apply()
+-                        }
+-                        BarButton(Icons.Outlined.Settings, "Pengaturan stream", showSettings) { showSettings = !showSettings }
+-                        BarButton(Icons.Outlined.PhotoCamera, "Screenshot", false, captureController.capture)
+-                        BarButton(Icons.Outlined.Close, "Keluar", false, onExit)
+-                    }
++                    XcloudNativeHud(
++                        hudSettings,
++                        fps,
++                        XcloudDiagnostics.hudText(
++                            controls.hudMode,
++                            fps,
++                            frameHeight,
++                            videoMbps,
++                            fsrActive,
++                            if (controls.showSessionTime) sessionSeconds else null,
++                        ),
++                    )
+                     if (padVisible) XcloudTouchPad(pad, touchLayout, editLayout)
+                     if (editLayout) {
+                         XcloudLayoutEditOverlay(onDone = { editLayout = false }, onReset = { touchLayout.reset() })
+@@ -1080,17 +1091,32 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+                         XcloudInGameSettingsPanel(
+                             fsrEnabled = fsrEnabled,
+                             sharpness = fsrSharpness,
+-                            onFsrChange = { on ->
+-                                fsrEnabled = on
+-                                native.fsrDrawer.enabled = on
+-                                XcloudStreamPrefs.saveFsrEnabled(prefs, on)
+-                            },
++                            onFsrChange = applyFsr,
+                             onSharpnessPreview = { value ->
+                                 val next = XcloudStreamSettings.normalizeSharpness(value)
+                                 fsrSharpness = next
+                                 native.fsrDrawer.sharpness = next
+                             },
+                             onSharpnessCommit = { XcloudStreamPrefs.saveFsrSharpness(prefs, fsrSharpness) },
++                            controls = controls,
++                            onHudModeChange = { mode ->
++                                controls = controls.copy(hudMode = mode)
++                                XcloudStreamPrefs.saveHudMode(prefs, mode)
++                            },
++                            onSessionTimeChange = { show ->
++                                controls = controls.copy(showSessionTime = show)
++                                XcloudStreamPrefs.saveSessionTime(prefs, show)
++                            },
++                            padVisible = padVisible,
++                            onPadVisibleChange = { show ->
++                                padVisible = show
++                                prefs.edit().putBoolean("pad_visible", show).apply()
++                            },
++                            onScreenshot = {
++                                showSettings = false
++                                captureController.capture()
++                            },
++                            onExit = onExit,
+                             onEditLayout = {
+                                 if (!padVisible) {
+                                     padVisible = true
+@@ -1101,7 +1127,7 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+                             },
+                             onResetLayout = { touchLayout.reset() },
+                             onClose = { showSettings = false },
+-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 48.dp, bottom = 8.dp),
++                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp, bottom = 8.dp),
+                         )
+                     }
+                 }
+@@ -1145,10 +1171,10 @@ private fun MotionEvent.toXcloudAxes(): XcloudPhysicalAxes {
+ 
+ /** The same FPS pill as the WebView player, or the Machlator pill when it is on; fed by the video track's frame count. */
+ @Composable
+-private fun BoxScope.XcloudNativeHud(settings: AppSettings?, fps: Int, pillText: String = "$fps FPS") {
++private fun BoxScope.XcloudNativeHud(settings: AppSettings?, fps: Int, pillText: String? = "$fps FPS") {
+     val machlator = settings != null && settings.machlatorHudEnabled
+     val hideLegacy = machlator && settings != null && settings.machlatorHudHideLegacy
+-    if (fps > 0 && !hideLegacy) {
++    if (fps > 0 && !hideLegacy && pillText != null) {
+         Text(
+             pillText,
+             color = PadGlyph,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+index b147449..b1d15e4 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+@@ -23,6 +23,19 @@ internal object XcloudStreamPrefs {
+         region = prefs.getString(XcloudStreamKeys.REGION, null) ?: XcloudRegions.DEFAULT,
+     ).normalized()
+ 
++    fun loadControls(prefs: SharedPreferences): XcloudControlSettings = XcloudControlSettings(
++        hudMode = XcloudHudMode.fromPref(prefs.getString(XcloudStreamKeys.HUD_MODE, null)),
++        showSessionTime = prefs.getBoolean(XcloudStreamKeys.HUD_SESSION_TIME, true),
++    )
++
++    fun saveHudMode(prefs: SharedPreferences, mode: XcloudHudMode) {
++        prefs.edit().putString(XcloudStreamKeys.HUD_MODE, mode.prefValue).apply()
++    }
++
++    fun saveSessionTime(prefs: SharedPreferences, show: Boolean) {
++        prefs.edit().putBoolean(XcloudStreamKeys.HUD_SESSION_TIME, show).apply()
++    }
++
+     fun saveResolution(prefs: SharedPreferences, resolution: XcloudResolution) {
+         prefs.edit().putString(XcloudStreamKeys.RESOLUTION, resolution.prefValue).apply()
+     }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+index 54b8339..41e20a8 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+@@ -67,6 +67,21 @@ internal data class XcloudStreamSettings(
+     }
+ }
+ 
++internal enum class XcloudHudMode(val prefValue: String, val label: String) {
++    FULL("full", "Lengkap"),
++    FPS("fps", "FPS saja"),
++    OFF("off", "Mati");
++
++    companion object {
++        fun fromPref(value: String?): XcloudHudMode = values().firstOrNull { it.prefValue == value } ?: FULL
++    }
++}
++
++internal data class XcloudControlSettings(
++    val hudMode: XcloudHudMode = XcloudHudMode.FULL,
++    val showSessionTime: Boolean = true,
++)
++
+ /** Nama kunci di file prefs `opennow_xcloud`. Awalan `auth_` sengaja tidak dipakai: logout hanya menghapus `auth_`. */
+ internal object XcloudStreamKeys {
+     const val RESOLUTION = "stream_resolution"
+@@ -74,6 +89,8 @@ internal object XcloudStreamKeys {
+     const val FSR_ENABLED = "stream_fsr_enabled"
+     const val FSR_SHARPNESS = "stream_fsr_sharpness"
+     const val REGION = "stream_region"
++    const val HUD_MODE = "stream_hud_mode"
++    const val HUD_SESSION_TIME = "stream_hud_session_time"
+     const val TOUCH_PREFIX = "touch_"
+ 
+     fun touchKey(id: String, axis: Char): String = "$TOUCH_PREFIX${id}_$axis"
+@@ -240,14 +257,40 @@ internal object XcloudDiagnostics {
+     }
+ 
+     /** Teks pill pojok kiri atas, mis. `47 FPS · 720p · 6.2 Mbps · FSR`. Bagian yang belum diketahui dilewati. */
+-    fun pillText(fps: Int, frameHeight: Int, mbps: Float?, fsrActive: Boolean): String {
++    fun pillText(fps: Int, frameHeight: Int, mbps: Float?, fsrActive: Boolean, sessionSeconds: Long? = null): String {
+         val parts = ArrayList<String>()
+         parts += "$fps FPS"
+         if (frameHeight > 0) parts += "${frameHeight}p"
+         if (mbps != null && mbps >= 0f) parts += String.format(Locale.US, "%.1f Mbps", mbps)
+         if (fsrActive) parts += "FSR"
++        if (sessionSeconds != null) parts += formatDuration(sessionSeconds)
+         return parts.joinToString(" · ")
+     }
++
++    fun formatDuration(totalSeconds: Long): String {
++        val seconds = totalSeconds.coerceAtLeast(0L)
++        val hours = seconds / 3600L
++        val minutes = (seconds % 3600L) / 60L
++        val rest = seconds % 60L
++        return if (hours > 0L) {
++            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, rest)
++        } else {
++            String.format(Locale.US, "%d:%02d", minutes, rest)
++        }
++    }
++
++    fun hudText(
++        mode: XcloudHudMode,
++        fps: Int,
++        frameHeight: Int,
++        mbps: Float?,
++        fsrActive: Boolean,
++        sessionSeconds: Long?,
++    ): String? = when (mode) {
++        XcloudHudMode.OFF -> null
++        XcloudHudMode.FPS -> listOfNotNull("$fps FPS", sessionSeconds?.let { formatDuration(it) }).joinToString(" · ")
++        XcloudHudMode.FULL -> pillText(fps, frameHeight, mbps, fsrActive, sessionSeconds)
++    }
+ }
+ 
+ /** Offset sebuah elemen kontrol sentuh dari posisi bawaannya, sebagai pecahan ukuran kontainer. */
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+index 50f62f7..ee10dfd 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+@@ -254,6 +254,13 @@ internal fun XcloudInGameSettingsPanel(
+     onFsrChange: (Boolean) -> Unit,
+     onSharpnessPreview: (Float) -> Unit,
+     onSharpnessCommit: () -> Unit,
++    controls: XcloudControlSettings,
++    onHudModeChange: (XcloudHudMode) -> Unit,
++    onSessionTimeChange: (Boolean) -> Unit,
++    padVisible: Boolean,
++    onPadVisibleChange: (Boolean) -> Unit,
++    onScreenshot: () -> Unit,
++    onExit: () -> Unit,
+     onEditLayout: () -> Unit,
+     onResetLayout: () -> Unit,
+     onClose: () -> Unit,
+@@ -302,6 +309,29 @@ internal fun XcloudInGameSettingsPanel(
+             valueRange = 0f..1f,
+             colors = SliderDefaults.colors(thumbColor = PadAccent, activeTrackColor = PadAccent),
+         )
++        Text("Statistik HUD", color = PadGlyph, fontSize = 14.sp)
++        StreamChoices(XcloudHudMode.values().toList(), controls.hudMode, { it.label }, onHudModeChange)
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text("Waktu sesi", color = PadGlyph, fontSize = 14.sp, modifier = Modifier.weight(1f))
++            Switch(
++                checked = controls.showSessionTime,
++                onCheckedChange = onSessionTimeChange,
++                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = PadAccent),
++            )
++        }
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text("Virtual gamepad", color = PadGlyph, fontSize = 14.sp, modifier = Modifier.weight(1f))
++            Switch(
++                checked = padVisible,
++                onCheckedChange = onPadVisibleChange,
++                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = PadAccent),
++            )
++        }
++        Button(
++            onClick = onScreenshot,
++            colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.16f), contentColor = Color.White),
++            modifier = Modifier.fillMaxWidth().height(40.dp),
++        ) { Text("Ambil screenshot") }
+         Button(
+             onClick = onEditLayout,
+             colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+@@ -312,6 +342,11 @@ internal fun XcloudInGameSettingsPanel(
+             colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.16f), contentColor = Color.White),
+             modifier = Modifier.fillMaxWidth().height(40.dp),
+         ) { Text("Reset posisi kontrol") }
++        Button(
++            onClick = onExit,
++            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White),
++            modifier = Modifier.fillMaxWidth().height(40.dp),
++        ) { Text("Keluar sesi") }
+     }
+ }
+ 
