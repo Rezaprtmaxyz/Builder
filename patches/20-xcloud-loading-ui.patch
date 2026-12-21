@@ -1,0 +1,689 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
+index bdaee8e..b08f4fc 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
+@@ -117,7 +117,8 @@ internal fun SpaceDiscoverCatalog(games: List<GameInfo>, selectedId: String?, gr
+                     SpaceGameTile(game, shownSelectedId == game.id, compact, reduced, showPremiumMarker,
+                         modifier = Modifier.fillMaxWidth().then(if (shownSelectedId == game.id) Modifier.focusRequester(selectedRequester) else Modifier),
+                         onFocused = { if (gfnActive) onFocused(game.id) else xcloudSelectedId = game.id },
+-                        onClick = { if (gfnActive) onSelectGame(game) else Xcloud.play(context, game.id, game.title) },
++                        onClick = { if (gfnActive) onSelectGame(game) else Xcloud.play(context, game.id, game.title, game.imageUrl,
++                            if (ownedActive) XCLOUD_ORIGIN_OWNED else XCLOUD_ORIGIN_GAME_PASS) },
+                         portraitArtwork = true)
+                 }
+             }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
+index fb2c320..010bf11 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Xcloud.kt
+@@ -73,7 +73,7 @@ internal object Xcloud {
+      * user is sent to [XcloudAuth.launchLogin]; an expired gsToken is renewed inside the player, which falls back to
+      * the same login screen if the stored tokens are dead.
+      */
+-    fun play(context: Context, productId: String, title: String?) {
++    fun play(context: Context, productId: String, title: String?, coverUrl: String? = null, origin: String? = null) {
+         if (XcloudAuth.status(context) == XcloudAuthStatus.SIGNED_OUT) {
+             Toast.makeText(context, "Login xCloud dulu untuk main", Toast.LENGTH_LONG).show()
+             XcloudAuth.launchLogin(context)
+@@ -83,6 +83,8 @@ internal object Xcloud {
+             val intent = Intent(context, XcloudActivity::class.java)
+                 .putExtra(XcloudActivity.EXTRA_PRODUCT_ID, productId)
+                 .putExtra(XcloudActivity.EXTRA_TITLE, title)
++                .putExtra(XcloudActivity.EXTRA_COVER_URL, coverUrl)
++                .putExtra(XcloudActivity.EXTRA_ORIGIN, origin)
+             if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+             context.startActivity(intent)
+         } catch (error: Exception) {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index d4e59fa..01ef9dd 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -144,10 +144,12 @@ class XcloudActivity : ComponentActivity() {
+         hideSystemBars()
+         val productId = intent.getStringExtra(EXTRA_PRODUCT_ID)?.takeIf { it.isNotBlank() }
+         val title = intent.getStringExtra(EXTRA_TITLE)
++        val coverUrl = xcloudSecureArtworkUrl(intent.getStringExtra(EXTRA_COVER_URL))
++        val origin = intent.getStringExtra(EXTRA_ORIGIN)
+         val url = intent.getStringExtra(EXTRA_URL)?.takeIf { it.startsWith("https://") } ?: Xcloud.PLAY_URL
+         setContent {
+             MaterialTheme {
+-                if (productId != null) XcloudNativePlayerScreen(productId = productId, title = title, onExit = ::finish)
++                if (productId != null) XcloudNativePlayerScreen(productId = productId, title = title, coverUrl = coverUrl, origin = origin, onExit = ::finish)
+                 else XcloudPlayerScreen(url = url, onExit = ::finish)
+             }
+         }
+@@ -174,6 +176,8 @@ class XcloudActivity : ComponentActivity() {
+         const val EXTRA_URL = "xcloud_url"
+         const val EXTRA_PRODUCT_ID = "xcloud_product_id"
+         const val EXTRA_TITLE = "xcloud_title"
++        const val EXTRA_COVER_URL = "xcloud_cover_url"
++        const val EXTRA_ORIGIN = "xcloud_origin"
+     }
+ }
+ 
+@@ -601,7 +605,7 @@ private class XcloudFrameCounter : VideoSink {
+ }
+ 
+ private sealed interface XcloudNativeState {
+-    data class Loading(val message: String) : XcloudNativeState
++    data class Loading(val message: String, val step: Int = XCLOUD_STEP_FIND, val etaSeconds: Int? = null) : XcloudNativeState
+     data class Failed(val message: String, val needsLogin: Boolean = false) : XcloudNativeState
+     object Streaming : XcloudNativeState
+ }
+@@ -627,7 +631,10 @@ private class XcloudNativeSession(private val context: Context) {
+     private var attachedTrack: VideoTrack? = null
+ 
+     /** Returns once ICE is connected; the caller then runs [keepAlive]. */
+-    suspend fun connect(productId: String, onStatus: (String) -> Unit) {
++    suspend fun connect(productId: String, onProgress: (message: String, step: Int, etaSeconds: Int?) -> Unit) {
++        var step = XCLOUD_STEP_FIND
++        var etaSeconds: Int? = null
++        val onStatus: (String) -> Unit = { message -> onProgress(message, step, etaSeconds) }
+         onStatus("Masuk ke akun xCloud...")
+         val gs = XcloudAuth.ensureGsSession(context)
+         var sessionClient = newSessionClient(gs)
+@@ -668,13 +675,16 @@ private class XcloudNativeSession(private val context: Context) {
+             created,
+             onState = { state ->
+                 currentState = state
++                step = xcloudAdvanceStep(step, xcloudStepForServerState(state))
+                 onStatus(xcloudStatusText(state, estimate))
+             },
+             onWait = { wait ->
+                 estimate = wait
++                etaSeconds = wait.totalSeconds
+                 onStatus(xcloudStatusText(currentState, wait))
+             },
+         )
++        step = XCLOUD_STEP_CONNECT
+         onStatus("Menyambung stream...")
+         audioGuard.begin()
+         val webRtc = withContext(Dispatchers.Default) { XcloudWebRtcPeer(context, streamSettings) }
+@@ -833,7 +843,7 @@ private fun xcloudFailure(error: Throwable): XcloudNativeState.Failed = when {
+ }
+ 
+ @Composable
+-private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit: () -> Unit) {
++private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl: String?, origin: String?, onExit: () -> Unit) {
+     val context = LocalContext.current
+     val activity = context as ComponentActivity
+     val prefs = remember { context.getSharedPreferences("opennow_xcloud", Context.MODE_PRIVATE) }
+@@ -845,7 +855,7 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+     val native = remember { XcloudNativeSession(context.applicationContext) }
+     val renderer = remember { SurfaceViewRenderer(context) }
+     val main = remember { Handler(Looper.getMainLooper()) }
+-    var state by remember { mutableStateOf<XcloudNativeState>(XcloudNativeState.Loading("Menyiapkan sesi xCloud...")) }
++    var state by remember { mutableStateOf<XcloudNativeState>(XcloudNativeState.Loading("Menyiapkan sesi xCloud...", XCLOUD_STEP_FIND)) }
+     var connected by remember { mutableStateOf(false) }
+     var fps by remember { mutableIntStateOf(0) }
+     var padVisible by remember { mutableStateOf(prefs.getBoolean("pad_visible", true)) }
+@@ -870,8 +880,8 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+     // The whole play runs in this one effect, so leaving the screen cancels a pending queue wait too.
+     LaunchedEffect(Unit) {
+         try {
+-            native.connect(productId) { message -> state = XcloudNativeState.Loading(message) }
+-            if (state !is XcloudNativeState.Streaming) state = XcloudNativeState.Loading("Menunggu video dari server...")
++            native.connect(productId) { message, step, eta -> state = XcloudNativeState.Loading(message, step, eta) }
++            if (state !is XcloudNativeState.Streaming) state = XcloudNativeState.Loading("Menunggu video dari server...", XCLOUD_STEP_CONNECT)
+             connected = true
+             native.keepAlive()
+         } catch (error: Exception) {
+@@ -958,8 +968,20 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, onExit:
+             }
+         }
+         when (val current = state) {
+-            is XcloudNativeState.Loading -> XcloudNativeStatus(title, current.message, null, onExit, activity)
+-            is XcloudNativeState.Failed -> XcloudNativeStatus(title, current.message, current, onExit, activity)
++            is XcloudNativeState.Loading -> XcloudLoadingScreen(
++                title, coverUrl, origin, current.step, current.message, xcloudEtaForStep(current.step, current.etaSeconds), null,
++                // moveTaskToBack: Activity berhenti tanpa onDestroy; sesi dilepas hanya di onDispose/onDestroy, jadi aman.
++                onMinimize = { activity.moveTaskToBack(true) }, onExit = onExit,
++            )
++            is XcloudNativeState.Failed -> XcloudLoadingScreen(
++                title, coverUrl, origin, XCLOUD_STEP_FIND, current.message, null,
++                XcloudLoadingFailure(
++                    needsLogin = current.needsLogin,
++                    onLogin = { XcloudAuth.launchLogin(context); onExit() },
++                    onRetry = { activity.recreate() },
++                ),
++                onMinimize = null, onExit = onExit,
++            )
+             XcloudNativeState.Streaming -> {
+                 if (!capturing) {
+                     XcloudNativeHud(hudSettings, fps, XcloudDiagnostics.pillText(fps, frameHeight, videoMbps, fsrActive))
+@@ -1033,58 +1055,6 @@ private fun BoxScope.XcloudNativeHud(settings: AppSettings?, fps: Int, pillText:
+     if (machlator && settings != null) MachlatorFpsHud(settings, fps.toFloat())
+ }
+ 
+-/** Black screen with the queue or loading line; on failure also Retry, Login (when the token is dead) and Exit. */
+-@Composable
+-private fun BoxScope.XcloudNativeStatus(
+-    title: String?,
+-    message: String,
+-    failure: XcloudNativeState.Failed?,
+-    onExit: () -> Unit,
+-    activity: ComponentActivity,
+-) {
+-    val context = LocalContext.current
+-    Column(
+-        Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+-        horizontalAlignment = Alignment.CenterHorizontally,
+-        verticalArrangement = Arrangement.spacedBy(12.dp),
+-    ) {
+-        if (!title.isNullOrBlank()) Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+-        if (failure == null) CircularProgressIndicator(color = PadAccent, modifier = Modifier.size(32.dp))
+-        Text(message, color = PadGlyph, fontSize = 14.sp, textAlign = TextAlign.Center)
+-        if (failure != null) {
+-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+-                if (failure.needsLogin) {
+-                    Button(
+-                        onClick = {
+-                            XcloudAuth.launchLogin(context)
+-                            onExit()
+-                        },
+-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+-                        modifier = Modifier.height(40.dp),
+-                    ) { Text("Login xCloud") }
+-                } else {
+-                    Button(
+-                        onClick = { activity.recreate() },
+-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+-                        modifier = Modifier.height(40.dp),
+-                    ) { Text("Coba lagi") }
+-                }
+-                Button(
+-                    onClick = onExit,
+-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.16f), contentColor = Color.White),
+-                    modifier = Modifier.height(40.dp),
+-                ) { Text("Keluar") }
+-            }
+-        } else {
+-            Button(
+-                onClick = onExit,
+-                colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.16f), contentColor = Color.White),
+-                modifier = Modifier.height(40.dp),
+-            ) { Text("Batal") }
+-        }
+-    }
+-}
+-
+ @Composable
+ private fun BarButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+     var down by remember { mutableStateOf(false) }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLoadingSteps.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLoadingSteps.kt
+new file mode 100644
+index 0000000..1b60efa
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLoadingSteps.kt
+@@ -0,0 +1,71 @@
++package com.opencloudgaming.opennow
++
++/*
++ * Logika murni layar loading xCloud: pemetaan state server ke tahap 1..3, teks tahap, perkiraan tunggu, dan subjudul.
++ * Tanpa import android.* atau Compose supaya bisa dites sebagai unit test JVM biasa (XcloudLoadingStepsTest).
++ */
++
++internal const val XCLOUD_LOADING_STEPS = 3
++internal const val XCLOUD_STEP_FIND = 1
++internal const val XCLOUD_STEP_SETUP = 2
++internal const val XCLOUD_STEP_CONNECT = 3
++
++/** Label tiga tahap, sama urutannya dengan layar "Preparing your game" milik GFN. */
++internal val XCLOUD_STEP_LABELS: List<String> = listOf("Find a console", "Set up the console", "Connect to the stream")
++
++/**
++ * Tahap dari state mentah `/state` server. Mulai sesi, antrean (`WaitingForResources`, `Queued`), `Provisioning`, dan
++ * state yang tidak dikenal masih tahap 1; `Provisioned` dan `ReadyToConnect` (termasuk langkah /connect) tahap 2.
++ * Tahap 3 tidak datang dari server: ia dimulai saat aplikasi menyambung WebRTC (lihat XcloudNativeSession.connect).
++ */
++internal fun xcloudStepForServerState(state: String): Int = when (state) {
++    "Provisioned", "ReadyToConnect" -> XCLOUD_STEP_SETUP
++    else -> XCLOUD_STEP_FIND
++}
++
++/** Tahap tidak pernah mundur: state server yang bolak-balik tidak membuat indikator melompat ke belakang. */
++internal fun xcloudAdvanceStep(current: Int, next: Int): Int =
++    maxOf(current.coerceIn(XCLOUD_STEP_FIND, XCLOUD_STEP_CONNECT), next.coerceIn(XCLOUD_STEP_FIND, XCLOUD_STEP_CONNECT))
++
++internal fun xcloudStepLabel(step: Int): String =
++    XCLOUD_STEP_LABELS[step.coerceIn(XCLOUD_STEP_FIND, XCLOUD_STEP_CONNECT) - 1]
++
++internal fun xcloudStepOfText(step: Int): String =
++    "Step ${step.coerceIn(XCLOUD_STEP_FIND, XCLOUD_STEP_CONNECT)} of $XCLOUD_LOADING_STEPS"
++
++/**
++ * Isi bar progres untuk posisi tahap [stepPosition] (indeks berbasis nol, boleh pecahan selama animasi): tengah tahap
++ * yang sedang berjalan. Tahap 1 dengan antrean yang panjangnya tidak diketahui memakai bar bergerak, bukan angka ini.
++ */
++internal fun xcloudLoadingFraction(stepPosition: Float): Float =
++    ((stepPosition + 0.5f) / XCLOUD_LOADING_STEPS).coerceIn(0f, 1f)
++
++/** Perkiraan tunggu hanya bermakna di tahap 1 (antrean dan provisioning) dan bila angkanya positif. */
++internal fun xcloudEtaForStep(step: Int, etaSeconds: Int?): Int? =
++    etaSeconds?.takeIf { step == XCLOUD_STEP_FIND && it > 0 }
++
++/** Teks perkiraan tunggu dari `waitingTimes`; null bila tidak ada angka. Pembulatan ke atas ke menit. */
++internal fun xcloudEtaText(seconds: Int?): String? {
++    if (seconds == null || seconds <= 0) return null
++    if (seconds < 60) return "Estimated wait: under a minute"
++    val totalMinutes = (seconds + 59) / 60
++    if (totalMinutes < 60) return "Estimated wait: about $totalMinutes min"
++    val hours = totalMinutes / 60
++    val minutes = totalMinutes % 60
++    return if (minutes == 0) "Estimated wait: about $hours h" else "Estimated wait: about $hours h $minutes min"
++}
++
++/** Asal daftar game yang dikirim katalog ke XcloudActivity (Intent extra opsional). */
++internal const val XCLOUD_ORIGIN_OWNED = "owned"
++internal const val XCLOUD_ORIGIN_GAME_PASS = "gamepass"
++
++/** Subjudul kartu game. Publisher tidak ada di data katalog xCloud, jadi yang dipakai asal daftarnya. */
++internal fun xcloudLoadingSubtitle(origin: String?): String = when (origin) {
++    XCLOUD_ORIGIN_OWNED -> "Owned \u00B7 Xbox Cloud"
++    XCLOUD_ORIGIN_GAME_PASS -> "Game Pass \u00B7 Xbox Cloud"
++    else -> "Xbox Cloud"
++}
++
++/** URL poster dari Intent extra: hanya https yang dimuat, selain itu dianggap tidak ada (background gradien). */
++internal fun xcloudSecureArtworkUrl(url: String?): String? =
++    url?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) && it.length > "https://".length }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLoadingUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLoadingUi.kt
+new file mode 100644
+index 0000000..61e5430
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLoadingUi.kt
+@@ -0,0 +1,332 @@
++package com.opencloudgaming.opennow
++
++import androidx.compose.animation.core.LinearEasing
++import androidx.compose.animation.core.RepeatMode
++import androidx.compose.animation.core.animateFloat
++import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.animation.core.infiniteRepeatable
++import androidx.compose.animation.core.rememberInfiniteTransition
++import androidx.compose.animation.core.tween
++import androidx.compose.foundation.Canvas
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.BoxWithConstraints
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxHeight
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.rounded.Check
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.remember
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.draw.drawBehind
++import androidx.compose.ui.focus.FocusRequester
++import androidx.compose.ui.focus.focusRequester
++import androidx.compose.ui.geometry.CornerRadius
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.geometry.Size
++import androidx.compose.ui.graphics.Shape
++import androidx.compose.ui.graphics.StrokeCap
++import androidx.compose.ui.graphics.drawscope.Stroke
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.platform.LocalWindowInfo
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.semantics.clearAndSetSemantics
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import coil3.compose.AsyncImage
++import com.opencloudgaming.opennow.ui.theme.LocalReduceForegroundMotion
++import kotlinx.coroutines.delay
++
++/*
++ * Layar loading xCloud, mengikuti desain "Preparing your game" milik GFN (SpaceLaunchScreen.kt, hanya dibaca): backdrop
++ * gelap penuh layar, kartu kaca kiri (poster, judul, subjudul), kartu kanan (Step X of 3, bar progres, spinner, status),
++ * indikator tiga tahap, dan tombol pill. Warna, radius, border, dan bar progres sama dengan referensi; composable GFN yang
++ * private tidak diubah, jadi bentuknya ditiru di sini. Pemuatan gambar lewat Coil (AsyncImage) di thread terpisah dan
++ * tidak pernah menghambat startup sesi.
++ */
++
++/** Untuk keadaan gagal: tombol aksi yang sudah ada (Login xCloud bila token mati, selain itu Coba lagi) dan Keluar. */
++internal class XcloudLoadingFailure(val needsLogin: Boolean, val onLogin: () -> Unit, val onRetry: () -> Unit)
++
++/**
++ * [failure] null berarti sedang loading: tombol Minimize (bila [onMinimize] tidak null) dan Cancel yang memanggil [onExit].
++ * [step] 1..3 (lihat XcloudLoadingSteps.kt); [etaSeconds] dari `waitingTimes`, hanya ditampilkan di tahap 1.
++ */
++@Composable
++internal fun XcloudLoadingScreen(
++    title: String?,
++    coverUrl: String?,
++    origin: String?,
++    step: Int,
++    message: String,
++    etaSeconds: Int?,
++    failure: XcloudLoadingFailure?,
++    onMinimize: (() -> Unit)?,
++    onExit: () -> Unit,
++) {
++    val stepIndex = step.coerceIn(XCLOUD_STEP_FIND, XCLOUD_STEP_CONNECT) - 1
++    val requester = remember { FocusRequester() }
++    LaunchedEffect(Unit) {
++        delay(150)
++        runCatching { requester.requestFocus() }
++    }
++    SpaceUiTheme {
++        BoxWithConstraints(Modifier.fillMaxSize().testTag("xcloud-loading").spaceFullBleedViewport()) {
++            // Landscape phone (sekitar 360dp tinggi) memakai ukuran ringkas; kartu game disembunyikan di layar sempit.
++            val compact = maxHeight < 500.dp
++            val narrow = maxWidth < 560.dp
++            // Katalog xCloud hanya punya poster (tanpa backdrop): poster diperbesar dan digelapkan, atau gradien gelap bila null.
++            SpaceSceneBackdrop(coverUrl)
++            Column(
++                Modifier.fillMaxSize().spaceCutoutPadding().padding(if (compact || narrow) 20.dp else 36.dp),
++                verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 18.dp),
++            ) {
++                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
++                    XcloudXboxMark(Modifier.size(if (compact) 28.dp else 34.dp).testTag("xcloud-loading-logo"))
++                    Text(
++                        "Preparing your game",
++                        color = SpaceWhite,
++                        fontSize = if (compact) 20.sp else 28.sp,
++                        fontWeight = FontWeight.SemiBold,
++                        maxLines = 1,
++                        overflow = TextOverflow.Ellipsis,
++                    )
++                }
++                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
++                    if (!narrow) {
++                        XcloudLoadingGameCard(title, coverUrl, origin, compact, Modifier.width(if (compact) 168.dp else 232.dp).fillMaxHeight())
++                    }
++                    XcloudLoadingStatusCard(stepIndex, message, etaSeconds, failure != null, compact, Modifier.weight(1f).fillMaxHeight())
++                }
++                XcloudLoadingSteps(stepIndex, compact)
++                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
++                    val buttonHeight = if (compact) 46.dp else 52.dp
++                    val outline = Modifier.border(1.dp, SpaceWhite.copy(alpha = .3f), RoundedCornerShape(50))
++                    if (failure == null) {
++                        if (onMinimize != null) {
++                            SpaceControl(
++                                "Minimize",
++                                Modifier.weight(1f).testTag("xcloud-loading-minimize").focusRequester(requester).then(outline),
++                                minHeight = buttonHeight,
++                                onClick = onMinimize,
++                            )
++                        }
++                        SpaceControl(
++                            "Cancel",
++                            Modifier.weight(1f).testTag("xcloud-loading-cancel")
++                                .then(if (onMinimize == null) Modifier.focusRequester(requester) else Modifier),
++                            filled = true,
++                            minHeight = buttonHeight,
++                            onClick = onExit,
++                        )
++                    } else {
++                        SpaceControl(
++                            "Keluar",
++                            Modifier.weight(1f).testTag("xcloud-loading-exit").then(outline),
++                            minHeight = buttonHeight,
++                            onClick = onExit,
++                        )
++                        SpaceControl(
++                            if (failure.needsLogin) "Login xCloud" else "Coba lagi",
++                            Modifier.weight(1f).testTag("xcloud-loading-action").focusRequester(requester),
++                            filled = true,
++                            minHeight = buttonHeight,
++                            onClick = if (failure.needsLogin) failure.onLogin else failure.onRetry,
++                        )
++                    }
++                }
++            }
++        }
++    }
++}
++
++private fun Modifier.xcloudLoadingCard(shape: Shape): Modifier =
++    clip(shape).background(SpaceInk.copy(alpha = .62f)).border(1.dp, SpaceWhite.copy(alpha = .14f), shape)
++
++/** Tanda Xbox sederhana (lingkaran dan huruf X), digambar dengan Canvas: tanpa aset gambar dan bukan logo konsol lain. */
++@Composable
++private fun XcloudXboxMark(modifier: Modifier) {
++    Canvas(modifier.clearAndSetSemantics { }) {
++        val side = size.minDimension
++        val stroke = side * 0.09f
++        drawCircle(SpaceWhite, radius = side / 2f - stroke / 2f, center = center, style = Stroke(stroke))
++        val inset = side * 0.30f
++        drawLine(SpaceWhite, Offset(inset, inset), Offset(size.width - inset, size.height - inset), strokeWidth = stroke * 1.3f, cap = StrokeCap.Round)
++        drawLine(SpaceWhite, Offset(size.width - inset, inset), Offset(inset, size.height - inset), strokeWidth = stroke * 1.3f, cap = StrokeCap.Round)
++    }
++}
++
++@Composable
++private fun XcloudLoadingGameCard(title: String?, coverUrl: String?, origin: String?, compact: Boolean, modifier: Modifier) {
++    Column(modifier.testTag("xcloud-loading-game").xcloudLoadingCard(RoundedCornerShape(22.dp))) {
++        // Poster utuh (tidak dipotong) di atas salinan yang digelapkan, supaya kotaknya terlihat penuh.
++        XcloudLoadingArt(coverUrl, Modifier.weight(1f).fillMaxWidth())
++        Column(
++            Modifier.fillMaxWidth().padding(horizontal = if (compact) 12.dp else 16.dp, vertical = if (compact) 8.dp else 12.dp),
++            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp),
++        ) {
++            Text(
++                title?.takeIf { it.isNotBlank() } ?: "Xbox Cloud Gaming",
++                color = SpaceWhite,
++                fontSize = if (compact) 14.sp else 18.sp,
++                lineHeight = if (compact) 18.sp else 23.sp,
++                fontWeight = FontWeight.SemiBold,
++                maxLines = 2,
++                overflow = TextOverflow.Ellipsis,
++            )
++            Text(
++                xcloudLoadingSubtitle(origin),
++                color = SpaceMuted,
++                fontSize = if (compact) 11.sp else 13.sp,
++                maxLines = 1,
++                overflow = TextOverflow.Ellipsis,
++            )
++        }
++    }
++}
++
++/** Gambar gagal dimuat atau lambat: kotak gelap polos, tidak ada yang menunggu gambar ini. */
++@Composable
++private fun XcloudLoadingArt(url: String?, modifier: Modifier) {
++    val data = remember(url) { url?.let(::imageDataForSource) }
++    Box(modifier.background(SpaceInk)) {
++        if (data != null) {
++            AsyncImage(model = data, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
++            Box(Modifier.fillMaxSize().background(SpaceInk.copy(alpha = .58f)))
++            AsyncImage(model = data, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
++        }
++    }
++}
++
++@Composable
++private fun XcloudLoadingStatusCard(
++    stepIndex: Int,
++    message: String,
++    etaSeconds: Int?,
++    failed: Boolean,
++    compact: Boolean,
++    modifier: Modifier,
++) {
++    val stepAnimation = animateFloatAsState(stepIndex.toFloat(), tween(450), label = "xcloud-loading-step")
++    Column(
++        modifier.testTag("xcloud-loading-status-card").xcloudLoadingCard(RoundedCornerShape(22.dp))
++            .verticalScroll(rememberScrollState()).padding(if (compact) 16.dp else 22.dp),
++        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp),
++    ) {
++        Text(xcloudStepOfText(stepIndex + 1), color = SpaceMuted, fontSize = if (compact) 12.sp else 14.sp)
++        XcloudLoadingProgressBar(indeterminate = stepIndex == 0 && !failed, fraction = { xcloudLoadingFraction(stepAnimation.value) })
++        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
++            if (!failed) XcloudLoadingSpinner()
++            Text(
++                message,
++                color = if (failed) MaterialTheme.colorScheme.error else SpaceWhite,
++                fontSize = if (compact) 16.sp else 20.sp,
++                maxLines = if (failed) Int.MAX_VALUE else 3,
++                overflow = TextOverflow.Ellipsis,
++                modifier = Modifier.weight(1f, fill = false).testTag("xcloud-loading-status"),
++            )
++        }
++        if (!failed) {
++            xcloudEtaText(etaSeconds)?.let { eta ->
++                Text(eta, color = SpaceMuted, fontSize = if (compact) 12.sp else 14.sp, modifier = Modifier.testTag("xcloud-loading-eta"))
++            }
++        }
++    }
++}
++
++/** Bar tipis: menyapu bolak-balik selama antrean (tahap 1), selain itu terisi sampai [fraction]. */
++@Composable
++private fun XcloudLoadingProgressBar(indeterminate: Boolean, fraction: () -> Float) {
++    val reduceMotion = LocalReduceForegroundMotion.current
++    val sweep = rememberInfiniteTransition(label = "xcloud-loading-sweep").animateFloat(
++        initialValue = 0f,
++        targetValue = 1f,
++        animationSpec = infiniteRepeatable(tween<Float>(1500, easing = LinearEasing), RepeatMode.Restart),
++        label = "xcloud-loading-sweep-value",
++    )
++    Box(
++        Modifier.fillMaxWidth().height(6.dp).testTag("xcloud-loading-bar").clearAndSetSemantics { }
++            .clip(RoundedCornerShape(50)).drawBehind {
++                val radius = CornerRadius(size.height / 2f)
++                drawRoundRect(SpaceWhite.copy(alpha = .14f), cornerRadius = radius)
++                if (indeterminate) {
++                    val segment = size.width * .28f
++                    val x = if (reduceMotion) 0f else (size.width - segment) * sweep.value
++                    drawRoundRect(SpaceWhite, topLeft = Offset(x, 0f), size = Size(segment, size.height), cornerRadius = radius)
++                } else {
++                    val filled = size.width * fraction().coerceIn(0f, 1f)
++                    if (filled > 0f) drawRoundRect(SpaceWhite, size = Size(filled, size.height), cornerRadius = radius)
++                }
++            },
++    )
++}
++
++@Composable
++private fun XcloudLoadingSpinner() {
++    val modifier = Modifier.size(18.dp).clearAndSetSemantics { }
++    if (LocalReduceForegroundMotion.current || !LocalWindowInfo.current.isWindowFocused) {
++        CircularProgressIndicator(
++            progress = { .72f }, modifier = modifier, color = SpaceWhite,
++            trackColor = SpaceWhite.copy(alpha = .12f), strokeWidth = 2.dp,
++        )
++    } else {
++        CircularProgressIndicator(
++            modifier = modifier, color = SpaceWhite,
++            trackColor = SpaceWhite.copy(alpha = .12f), strokeWidth = 2.dp,
++        )
++    }
++}
++
++@Composable
++private fun XcloudLoadingSteps(current: Int, compact: Boolean) {
++    Row(Modifier.fillMaxWidth().testTag("xcloud-loading-steps"), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
++        XCLOUD_STEP_LABELS.forEachIndexed { index, label ->
++            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                XcloudLoadingStepMarker(index, current)
++                Text(
++                    label,
++                    color = if (index == current) SpaceWhite else SpaceMuted.copy(alpha = if (index < current) 1f else .7f),
++                    fontSize = if (compact) 11.sp else 13.sp,
++                    fontWeight = if (index == current) FontWeight.SemiBold else FontWeight.Normal,
++                    maxLines = 1,
++                    overflow = TextOverflow.Ellipsis,
++                )
++            }
++        }
++    }
++}
++
++@Composable
++private fun XcloudLoadingStepMarker(index: Int, current: Int) {
++    val circle = RoundedCornerShape(50)
++    when {
++        index < current -> Box(Modifier.size(16.dp).clip(circle).background(SpaceIce), contentAlignment = Alignment.Center) {
++            Icon(Icons.Rounded.Check, contentDescription = null, tint = SpaceInk, modifier = Modifier.size(11.dp))
++        }
++        index == current -> Box(Modifier.size(16.dp).border(2.dp, SpaceWhite, circle), contentAlignment = Alignment.Center) {
++            Box(Modifier.size(6.dp).clip(circle).background(SpaceWhite))
++        }
++        else -> Box(Modifier.size(16.dp).border(1.5.dp, SpaceMuted.copy(alpha = .6f), circle))
++    }
++}
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudLoadingStepsTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudLoadingStepsTest.kt
+new file mode 100644
+index 0000000..dd98aa7
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudLoadingStepsTest.kt
+@@ -0,0 +1,56 @@
++package com.opencloudgaming.opennow
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class XcloudLoadingStepsTest {
++    @Test
++    fun serverStatesMapToSteps() {
++        for (s in listOf("", "New", "WaitingForResources", "Queued", "Provisioning", "Whatever")) {
++            assertEquals(s, 1, xcloudStepForServerState(s))
++        }
++        assertEquals(2, xcloudStepForServerState("Provisioned"))
++        assertEquals(2, xcloudStepForServerState("ReadyToConnect"))
++    }
++
++    @Test
++    fun stepNeverGoesBackwardsAndIsClamped() {
++        assertEquals(2, xcloudAdvanceStep(2, 1))
++        assertEquals(3, xcloudAdvanceStep(2, 3))
++        assertEquals(3, xcloudAdvanceStep(1, 9))
++        assertEquals(1, xcloudAdvanceStep(0, -4))
++    }
++
++    @Test
++    fun textsAndFractions() {
++        assertEquals("Step 2 of 3", xcloudStepOfText(2))
++        assertEquals("Step 1 of 3", xcloudStepOfText(0))
++        assertEquals("Connect to the stream", xcloudStepLabel(3))
++        assertEquals(0.5f / 3f, xcloudLoadingFraction(0f), 1e-6f)
++        assertEquals(1f, xcloudLoadingFraction(5f), 0f)
++    }
++
++    @Test
++    fun etaOnlyInStepOne() {
++        assertEquals(120, xcloudEtaForStep(1, 120))
++        assertNull(xcloudEtaForStep(2, 120))
++        assertNull(xcloudEtaForStep(1, 0))
++        assertNull(xcloudEtaForStep(1, null))
++        assertEquals("Estimated wait: under a minute", xcloudEtaText(30))
++        assertEquals("Estimated wait: about 2 min", xcloudEtaText(61))
++        assertEquals("Estimated wait: about 1 h 5 min", xcloudEtaText(3900))
++        assertNull(xcloudEtaText(null))
++    }
++
++    @Test
++    fun subtitleAndArtworkUrl() {
++        assertEquals("Owned \u00B7 Xbox Cloud", xcloudLoadingSubtitle(XCLOUD_ORIGIN_OWNED))
++        assertEquals("Game Pass \u00B7 Xbox Cloud", xcloudLoadingSubtitle(XCLOUD_ORIGIN_GAME_PASS))
++        assertEquals("Xbox Cloud", xcloudLoadingSubtitle(null))
++        assertEquals("https://a/b.jpg", xcloudSecureArtworkUrl(" https://a/b.jpg "))
++        assertNull(xcloudSecureArtworkUrl("http://a/b.jpg"))
++        assertNull(xcloudSecureArtworkUrl("https://"))
++        assertNull(xcloudSecureArtworkUrl(null))
++    }
++}
