@@ -1,0 +1,171 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+index b6229c9d..a7624031 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudSessionClient.kt
+@@ -181,6 +181,9 @@ internal fun xcloudPlayVariants(): List<XcloudPlayVariant> = listOf(
+ /** Nama header device info yang dikirim klien web xbox.com/play (dan xbox-xcloud-player) di setiap request sesi. */
+ internal const val DEVICE_INFO_HEADER = "X-MS-Device-Info"
+ 
++internal const val XCLOUD_TIZEN_USER_AGENT =
++    "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36"
++
+ /**
+  * Isi X-MS-Device-Info: struktur `appInfo.env` + `dev` (hw, os, displayInfo, browser) persis klien web, yaitu
+  * `getDeviceInfo()` di xbox-xcloud-player. Tanpa header ini /play bisa dijawab HTTP 500 InternalError.
+@@ -188,7 +191,12 @@ internal const val DEVICE_INFO_HEADER = "X-MS-Device-Info"
+  * Hanya nilai `displayInfo.dimensions` yang bergantung pada [resolution] (Auto dan 1080p: 1920x1080 seperti sebelumnya,
+  * 720p: 1280x720). Nama field, tipe, dan urutannya tidak berubah, jadi bentuk JSON yang sudah lolos HTTP 500 tetap sama.
+  */
+-internal fun xcloudDeviceInfo(resolution: XcloudResolution = XcloudResolution.AUTO): JSONObject {
++internal fun xcloudDeviceInfo(
++    resolution: XcloudResolution = XcloudResolution.AUTO,
++    profile: XcloudClientProfile = XcloudClientProfile.STANDARD,
++): JSONObject {
++    val tizen = profile == XcloudClientProfile.TIZEN_HQ
++    val display = if (tizen) XcloudResolution.P1080 else resolution
+     val env = JSONObject()
+         .put("clientAppId", "www.xbox.com")
+         .put("clientAppType", "browser")
+@@ -196,16 +204,32 @@ internal fun xcloudDeviceInfo(resolution: XcloudResolution = XcloudResolution.AU
+         .put("clientSdkVersion", "8.5.3")
+         .put("httpEnvironment", "prod")
+         .put("sdkInstallId", "")
++    val hw = if (tizen) {
++        JSONObject().put("make", "Samsung").put("model", "unknown").put("sdktype", "web")
++    } else {
++        JSONObject().put("make", "Microsoft").put("model", "unknown").put("sdktype", "web")
++    }
++    val os = if (tizen) {
++        JSONObject().put("name", "tizen").put("ver", "7.0").put("platform", "tv")
++    } else {
++        JSONObject().put("name", "windows").put("ver", "22631.2715").put("platform", "desktop")
++    }
++    val density = if (tizen) 1 else 2
++    val browser = if (tizen) {
++        JSONObject().put("browserName", "chrome").put("browserVersion", "94.0")
++    } else {
++        JSONObject().put("browserName", "chrome").put("browserVersion", "125.0")
++    }
+     val dev = JSONObject()
+-        .put("hw", JSONObject().put("make", "Microsoft").put("model", "unknown").put("sdktype", "web"))
+-        .put("os", JSONObject().put("name", "windows").put("ver", "22631.2715").put("platform", "desktop"))
++        .put("hw", hw)
++        .put("os", os)
+         .put(
+             "displayInfo",
+             JSONObject()
+-                .put("dimensions", JSONObject().put("widthInPixels", resolution.width).put("heightInPixels", resolution.height))
+-                .put("pixelDensity", JSONObject().put("dpiX", 2).put("dpiY", 2)),
++                .put("dimensions", JSONObject().put("widthInPixels", display.width).put("heightInPixels", display.height))
++                .put("pixelDensity", JSONObject().put("dpiX", density).put("dpiY", density)),
+         )
+-        .put("browser", JSONObject().put("browserName", "chrome").put("browserVersion", "125.0"))
++        .put("browser", browser)
+     return JSONObject().put("appInfo", JSONObject().put("env", env)).put("dev", dev)
+ }
+ 
+@@ -217,13 +241,14 @@ internal fun sessionRequestHeaders(
+     gsToken: String,
+     extra: Map<String, String>,
+     resolution: XcloudResolution = XcloudResolution.AUTO,
++    profile: XcloudClientProfile = XcloudClientProfile.STANDARD,
+ ): Map<String, String> {
+     val headers = LinkedHashMap<String, String>()
+     headers["Authorization"] = "Bearer $gsToken"
+     headers["x-gssv-client"] = "XboxComBrowser"
+-    headers[DEVICE_INFO_HEADER] = xcloudDeviceInfo(resolution).toString()
++    headers[DEVICE_INFO_HEADER] = xcloudDeviceInfo(resolution, profile).toString()
+     headers["Accept"] = "application/json"
+-    headers["User-Agent"] = Xcloud.USER_AGENT
++    headers["User-Agent"] = if (profile == XcloudClientProfile.TIZEN_HQ) XCLOUD_TIZEN_USER_AGENT else Xcloud.USER_AGENT
+     headers.putAll(extra)
+     return headers
+ }
+@@ -974,7 +999,7 @@ internal class XcloudSessionClient(
+ 
+     private fun execute(method: String, path: String, body: String?, extraHeaders: Map<String, String> = emptyMap()): Reply {
+         val builder = Request.Builder().url(gs.baseUri + path)
+-        sessionRequestHeaders(gs.gsToken, extraHeaders, streamSettings.resolution).forEach { (name, value) -> builder.header(name, value) }
++        sessionRequestHeaders(gs.gsToken, extraHeaders, streamSettings.resolution, streamSettings.clientProfile).forEach { (name, value) -> builder.header(name, value) }
+         val httpRequest = when (method) {
+             "GET" -> builder.get()
+             "DELETE" -> builder.delete()
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+index 77f2471d..2ba78a7d 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+@@ -21,6 +21,7 @@ internal object XcloudStreamPrefs {
+         fsrEnabled = prefs.getBoolean(XcloudStreamKeys.FSR_ENABLED, false),
+         fsrSharpness = prefs.getFloat(XcloudStreamKeys.FSR_SHARPNESS, XcloudStreamSettings.DEFAULT_FSR_SHARPNESS),
+         region = prefs.getString(XcloudStreamKeys.REGION, null) ?: XcloudRegions.DEFAULT,
++        clientProfile = XcloudClientProfile.fromPref(prefs.getString(XcloudStreamKeys.CLIENT_PROFILE, null)),
+     ).normalized()
+ 
+     fun loadControls(prefs: SharedPreferences): XcloudControlSettings = XcloudControlSettings(
+@@ -69,6 +70,10 @@ internal object XcloudStreamPrefs {
+         prefs.edit().putString(XcloudStreamKeys.REGION, region.trim().ifEmpty { XcloudRegions.DEFAULT }).apply()
+     }
+ 
++    fun saveClientProfile(prefs: SharedPreferences, profile: XcloudClientProfile) {
++        prefs.edit().putString(XcloudStreamKeys.CLIENT_PROFILE, profile.prefValue).apply()
++    }
++
+     fun saveFsrSharpness(prefs: SharedPreferences, sharpness: Float) {
+         prefs.edit().putFloat(XcloudStreamKeys.FSR_SHARPNESS, XcloudStreamSettings.normalizeSharpness(sharpness)).apply()
+     }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+index 94a89a10..537082de 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+@@ -22,6 +22,15 @@ internal enum class XcloudResolution(val prefValue: String, val label: String, v
+     }
+ }
+ 
++internal enum class XcloudClientProfile(val prefValue: String, val label: String) {
++    STANDARD("standard", "Standar"),
++    TIZEN_HQ("tizen_hq", "1080p HQ (Tizen)");
++
++    companion object {
++        fun fromPref(value: String?): XcloudClientProfile = values().firstOrNull { it.prefValue == value } ?: STANDARD
++    }
++}
++
+ /**
+  * Pengaturan stream xCloud. Resolusi dan bitrate dibaca sekali saat sesi baru dimulai; FSR dan ketajamannya bisa
+  * diubah langsung saat stream berjalan lewat [XcloudFsrDrawer].
+@@ -35,6 +44,7 @@ internal data class XcloudStreamSettings(
+     val fsrSharpness: Float = DEFAULT_FSR_SHARPNESS,
+     /** Nama region server xCloud (persis seperti di respons login). Berlaku saat sesi baru dimulai. */
+     val region: String = XcloudRegions.DEFAULT,
++    val clientProfile: XcloudClientProfile = XcloudClientProfile.STANDARD,
+ ) {
+     /** Batas bitrate dalam kbps, atau null untuk Auto (tidak ada batas manual yang disisipkan ke SDP). */
+     val bitrateKbps: Int? get() = if (bitrateMbps == BITRATE_AUTO) null else bitrateMbps * 1000
+@@ -112,6 +122,7 @@ internal object XcloudStreamKeys {
+     const val FSR_ENABLED = "stream_fsr_enabled"
+     const val FSR_SHARPNESS = "stream_fsr_sharpness"
+     const val REGION = "stream_region"
++    const val CLIENT_PROFILE = "stream_client_profile"
+     const val HUD_MODE = "stream_hud_mode"
+     const val HUD_SESSION_TIME = "stream_hud_session_time"
+     const val PAD_SCALE = "stream_pad_scale"
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+index b3135173..f4f30872 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+@@ -127,6 +127,15 @@ internal fun XcloudStreamSettingsDialog(onDismiss: () -> Unit) {
+                     XcloudStreamPrefs.saveResolution(prefs, choice)
+                 }
+             }
++            SettingBlock(
++                "Profil Kualitas",
++                "Standar memakai identitas klien web bawaan. 1080p HQ mengirim profil Samsung Smart TV (Tizen) untuk meminta bitrate 1080p; berlaku saat mulai sesi baru.",
++            ) {
++                StreamChoices(XcloudClientProfile.values().toList(), settings.clientProfile, { it.label }) { choice ->
++                    settings = settings.copy(clientProfile = choice)
++                    XcloudStreamPrefs.saveClientProfile(prefs, choice)
++                }
++            }
+             SettingBlock("Bitrate", "Batas atas hint WebRTC; berlaku saat mulai sesi baru.") {
+                 StreamChoices(
+                     XcloudStreamSettings.BITRATE_PRESETS,
