@@ -1,0 +1,81 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamFrameGen.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamFrameGen.kt
+index 35bd19f5..54574033 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamFrameGen.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamFrameGen.kt
+@@ -10,12 +10,20 @@ import org.webrtc.GlUtil
+ import java.nio.FloatBuffer
+ 
+ /** Display refresh the stream controls ask for: twice the stream rate while frame generation is on. */
+-internal fun frameGenRequestedDisplayFps(streamFps: Int, frameGenEnabled: Boolean): Int =
+-    if (frameGenEnabled) (streamFps * 2).coerceAtMost(FRAME_GEN_MAX_DISPLAY_FPS) else streamFps
++internal fun frameGenRequestedDisplayFps(streamFps: Int, frameGenEnabled: Boolean, targetStreamFps: Int = 0): Int {
++    if (!frameGenEnabled) return streamFps
++    val baseFps = if (targetStreamFps > 0) minOf(streamFps, targetStreamFps) else streamFps
++    return (baseFps * 2).coerceAtMost(FRAME_GEN_MAX_DISPLAY_FPS)
++}
++
++internal fun frameGenDetectedStreamFps(detectedFps: Float, targetStreamFps: Int = 0): Float =
++    if (targetStreamFps > 0 && detectedFps > targetStreamFps) targetStreamFps.toFloat() else detectedFps
+ 
+ /** An in-between frame only makes sense when the display can show two frames per stream frame. */
+-internal fun frameGenDisplayCanDouble(displayHz: Float, streamFps: Float): Boolean =
+-    displayHz > 0f && streamFps > 0f && displayHz >= streamFps * FRAME_GEN_MIN_DISPLAY_RATIO
++internal fun frameGenDisplayCanDouble(displayHz: Float, streamFps: Float, targetStreamFps: Int = 0): Boolean {
++    val effectiveFps = frameGenDetectedStreamFps(streamFps, targetStreamFps)
++    return displayHz > 0f && effectiveFps > 0f && displayHz >= effectiveFps * FRAME_GEN_MIN_DISPLAY_RATIO
++}
+ 
+ private const val FRAME_GEN_MAX_DISPLAY_FPS = 240
+ /**
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt b/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt
+index 42e3f9fb..ac09bdab 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/StreamInteraction.kt
+@@ -122,6 +122,9 @@ internal class StreamSharpnessGlDrawer : RendererCommon.GlDrawer {
+     @Volatile
+     var frameGenStrength: Float = 0.7f
+ 
++    @Volatile
++    var targetStreamFps: Int = 0
++
+     /** The display's current refresh rate in Hz; asked about once a second on the render thread. */
+     @Volatile
+     var displayRefreshProvider: (() -> Float)? = null
+@@ -192,13 +195,14 @@ internal class StreamSharpnessGlDrawer : RendererCommon.GlDrawer {
+             if (framebufferBinding[0] != 0) return
+             val interpolate = frameGenPacer.shouldInterpolate(now)
+             val displayHz = currentDisplayRefreshHz(now)
+-            if (!frameGenDisplayCanDouble(displayHz, frameGenPacer.fps)) {
+-                noteFrameGenStatus(FRAME_GEN_STATUS_WAITING_DISPLAY, displayHz, frameGenPacer.fps)
++            val streamFps = frameGenDetectedStreamFps(frameGenPacer.fps, targetStreamFps)
++            if (!frameGenDisplayCanDouble(displayHz, streamFps)) {
++                noteFrameGenStatus(FRAME_GEN_STATUS_WAITING_DISPLAY, displayHz, streamFps)
+                 frameGen?.invalidateHistory()
+                 resetFramePacing()
+                 return
+             }
+-            noteFrameGenStatus(FRAME_GEN_STATUS_ACTIVE, displayHz, frameGenPacer.fps)
++            noteFrameGenStatus(FRAME_GEN_STATUS_ACTIVE, displayHz, streamFps)
+             val pipeline = frameGen ?: StreamFrameGenPipeline().also { frameGen = it }
+             val generated = pipeline.process(
+                 textureTarget, textureId, texMatrix, frameWidth, frameHeight, frameGenStrength, interpolate,
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt b/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt
+index 18766029..a5c282ec 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/Streaming.kt
+@@ -775,6 +775,7 @@ class NativeStreamClient(
+             sharpnessDrawer.sgsrEnabled = settings.streamSgsrEnabled && !settings.streamFsrEnabled && !settings.hdrEnabled
+             sharpnessDrawer.frameGenEnabled = settings.streamFrameGenEnabled && !settings.hdrEnabled
+             sharpnessDrawer.frameGenStrength = settings.streamFrameGenStrength
++            sharpnessDrawer.targetStreamFps = settings.fps
+             sharpnessDrawer.displayRefreshProvider = { rendererView.display?.refreshRate ?: 0f }
+             rendererSharpnessDrawer = if (settings.hdrEnabled) null else sharpnessDrawer
+             rendererView.init(eglBase.eglBaseContext, rendererEvents, EglBase.CONFIG_PLAIN, sharpnessDrawer)
+@@ -901,6 +902,7 @@ class NativeStreamClient(
+         if (frameGenOn) renderer?.requestTextureOutput("frame generation needs texture frames")
+         rendererSharpnessDrawer?.frameGenEnabled = frameGenOn
+         rendererSharpnessDrawer?.frameGenStrength = updatedSettings.streamFrameGenStrength
++        rendererSharpnessDrawer?.targetStreamFps = updatedSettings.fps
+         refreshFrameGenSurfaceFrameRate()
+         val strength = streamSharpnessShaderStrength(updatedSettings.streamSharpeningEnabled, updatedSettings.streamSharpeningAmount)
+         if (streamSharpnessShaderActive(strength)) renderer?.requestTextureOutput("sharpening needs texture frames")
