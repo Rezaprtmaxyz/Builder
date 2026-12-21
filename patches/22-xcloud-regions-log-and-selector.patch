@@ -1,0 +1,523 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+index 306a575..6b6ac33 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+@@ -167,12 +167,15 @@ internal object XcloudAuth {
+     private const val K_GS_BASE = "auth_gs_base_uri"
+     private const val K_GS_REGION = "auth_gs_region"
+     private const val K_GS_OFFERING = "auth_gs_offering"
++    // Peta nama region -> baseUri dari login terakhir (JSON). Awalan auth_, jadi signOut ikut menghapusnya.
++    private const val K_GS_REGIONS = "auth_gs_regions"
+ 
+     // Slot kedua: sesi offering free-to-play yang diminta eksplisit saat slot utama berisi offering berbayar.
+     private const val K_F2P_GS = "auth_f2p_gs_token"
+     private const val K_F2P_GS_EXP = "auth_f2p_gs_expires"
+     private const val K_F2P_GS_BASE = "auth_f2p_gs_base_uri"
+     private const val K_F2P_GS_REGION = "auth_f2p_gs_region"
++    private const val K_F2P_REGIONS = "auth_f2p_regions"
+ 
+     // Token transfer untuk POST /connect, umurnya pendek.
+     private const val K_TRANSFER = "auth_transfer_token"
+@@ -444,14 +447,14 @@ internal object XcloudAuth {
+         // Permintaan bawaan (berbayar) menerima isi slot apa pun supaya akun tanpa Game Pass tidak login ulang tiap main.
+         readGs(p)
+             ?.takeIf { (offeringId == OFFERING_PAID || it.offeringId == offeringId) && it.expiresAtMs - now > SKEW_MS }
+-            ?.let { return@withContext it }
++            ?.let { return@withContext applySelectedRegion(p, it, SLOT_MAIN) }
+         if (offeringId == OFFERING_PAID) return@withContext fromXsts(p, obtainXsts(p))
+ 
+         // Free-to-play diminta eksplisit (mis. setelah NoEntitlement di offering berbayar): slot kedua, login sendiri.
+-        readF2pGs(p)?.takeIf { it.expiresAtMs - now > SKEW_MS }?.let { return@withContext it }
+-        val gs = requestGsLogin(obtainXsts(p), offeringId)
+-        saveF2pGs(p, gs)
+-        gs
++        readF2pGs(p)?.takeIf { it.expiresAtMs - now > SKEW_MS }?.let { return@withContext applySelectedRegion(p, it, SLOT_F2P) }
++        val login = requestGsLogin(obtainXsts(p), offeringId, wantedRegion(p))
++        saveF2pGs(p, login)
++        login.session
+     }
+ 
+     /**
+@@ -493,12 +496,13 @@ internal object XcloudAuth {
+      * dan hasilnya disimpan di slot utama dengan penanda offering-nya. Bila keduanya gagal, kedua alasan dilaporkan.
+      */
+     private fun fromXsts(p: SharedPreferences, xstsToken: String): XcloudGsSession {
+-        val gs = try {
+-            requestGsLogin(xstsToken, OFFERING_PAID)
++        val wanted = wantedRegion(p)
++        val login = try {
++            requestGsLogin(xstsToken, OFFERING_PAID, wanted)
+         } catch (paid: XcloudAuthException) {
+             if (!shouldTryF2pLogin(paid.step, paid.httpCode)) throw paid
+             try {
+-                requestGsLogin(xstsToken, OFFERING_F2P)
++                requestGsLogin(xstsToken, OFFERING_F2P, wanted)
+             } catch (f2p: XcloudAuthException) {
+                 throw XcloudAuthException(
+                     "${paid.message} | lalu offering $OFFERING_F2P: ${f2p.message}",
+@@ -508,25 +512,110 @@ internal object XcloudAuth {
+                 )
+             }
+         }
+-        p.edit()
+-            .putString(K_GS, gs.gsToken)
+-            .putString(K_GS_BASE, gs.baseUri)
+-            .putString(K_GS_REGION, gs.region)
+-            .putString(K_GS_OFFERING, gs.offeringId)
+-            .putLong(K_GS_EXP, gs.expiresAtMs)
+-            .apply()
+-        return gs
++        saveMainGs(p, login)
++        return login.session
+     }
+ 
+-    private fun saveF2pGs(p: SharedPreferences, gs: XcloudGsSession) {
++    private fun saveF2pGs(p: SharedPreferences, login: GsLogin) {
++        val gs = login.session
+         p.edit()
+             .putString(K_F2P_GS, gs.gsToken)
+             .putString(K_F2P_GS_BASE, gs.baseUri)
+             .putString(K_F2P_GS_REGION, gs.region)
++            .putString(K_F2P_REGIONS, XcloudRegions.toJson(login.regions))
+             .putLong(K_F2P_GS_EXP, gs.expiresAtMs)
+             .apply()
+     }
+ 
++    // ---------------------------------------------------------------- pilihan region
++
++    /** Hasil login GSSV: sesi dengan region terpilih, plus semua region yang ditawarkan server. */
++    private class GsLogin(val session: XcloudGsSession, val regions: List<XcloudRegion>)
++
++    /** Key prefs satu slot sesi (utama atau free-to-play). */
++    private class GsSlot(val label: String, val regionsKey: String, val baseKey: String, val regionKey: String)
++
++    private val SLOT_MAIN = GsSlot("utama", K_GS_REGIONS, K_GS_BASE, K_GS_REGION)
++    private val SLOT_F2P = GsSlot("f2p", K_F2P_REGIONS, K_F2P_GS_BASE, K_F2P_GS_REGION)
++
++    /** Percobaan memuat ulang daftar region yang gagal ditahan sebentar supaya tidak mengetuk server tiap panggilan. */
++    @Volatile private var regionRefreshFailedAtMs = 0L
++    private const val REGION_REFRESH_BACKOFF_MS = 10L * 60L * 1000L
++
++    /** Pilihan user (`stream_region`, file prefs yang sama dengan XcloudStreamPrefs); kosong berarti [REGION]. */
++    private fun wantedRegion(p: SharedPreferences): String =
++        p.getString(XcloudStreamKeys.REGION, null)?.trim()?.takeIf { it.isNotEmpty() } ?: REGION
++
++    /** Daftar region tersimpan dari login terakhir (slot utama). Hanya nama dan baseUri, tanpa token. */
++    fun savedRegions(context: Context): List<XcloudRegion> =
++        XcloudRegions.fromJson(prefs(context).getString(K_GS_REGIONS, null))
++
++    /**
++     * Menukar baseUri dan region sesi tersimpan sesuai `stream_region`, tanpa login ulang: gsToken yang sama dipakai
++     * lagi. Sesi lama yang belum punya daftar region diisi sekali lewat XSTS yang masih ter-cache; bila itu tidak
++     * mungkin, sesi dikembalikan apa adanya.
++     */
++    private fun applySelectedRegion(p: SharedPreferences, stored: XcloudGsSession, slot: GsSlot): XcloudGsSession {
++        val wanted = wantedRegion(p)
++        var session = stored
++        var regions = XcloudRegions.fromJson(p.getString(slot.regionsKey, null))
++        if (regions.isEmpty()) {
++            refreshRegionList(p, stored, slot, wanted)?.let {
++                session = it.session
++                regions = it.regions
++            }
++        }
++        val pick = XcloudRegions.resolve(regions, wanted)
++        if (pick == null) {
++            NativeInputDiagnostics.add("xCloud region[${slot.label}]: daftar region belum tersimpan, memakai ${stored.region} base=${stored.baseUri}")
++            return session
++        }
++        val chosen = session.copy(baseUri = pick.region.baseUri, region = pick.region.name)
++        if (chosen.baseUri != session.baseUri || chosen.region != session.region) {
++            p.edit().putString(slot.baseKey, chosen.baseUri).putString(slot.regionKey, chosen.region).apply()
++        }
++        NativeInputDiagnostics.add(
++            "xCloud region[${slot.label}]: dipakai=${chosen.region} base=${chosen.baseUri} diminta=$wanted" +
++                (pick.fallbackReason?.let { " fallback: $it" } ?: "") +
++                if (!chosen.region.equals(REGION, ignoreCase = true)) {
++                    " (bukan $REGION: bila langkah berikutnya HTTP 401/403, gsToken kemungkinan terikat region; pilih $REGION lagi)"
++                } else "",
++        )
++        return chosen
++    }
++
++    /** Login sekali memakai XSTS yang sudah ter-cache untuk mengisi daftar region sesi lama. null bila tidak bisa. */
++    private fun refreshRegionList(p: SharedPreferences, stored: XcloudGsSession, slot: GsSlot, wanted: String): GsLogin? {
++        val now = System.currentTimeMillis()
++        if (now - regionRefreshFailedAtMs < REGION_REFRESH_BACKOFF_MS) return null
++        val xsts = p.getString(K_XSTS, null)?.takeIf { it.isNotEmpty() && p.getLong(K_XSTS_EXP, 0L) - now > SKEW_MS }
++        if (xsts == null) {
++            NativeInputDiagnostics.add("xCloud region[${slot.label}]: XSTS cache tidak tersedia, daftar region belum bisa dimuat")
++            return null
++        }
++        return try {
++            val login = requestGsLogin(xsts, stored.offeringId, wanted)
++            if (slot === SLOT_MAIN) saveMainGs(p, login) else saveF2pGs(p, login)
++            login
++        } catch (e: Exception) {
++            regionRefreshFailedAtMs = now
++            NativeInputDiagnostics.add("xCloud region[${slot.label}]: gagal memuat daftar region: ${e.message.orEmpty().take(160)}")
++            null
++        }
++    }
++
++    private fun saveMainGs(p: SharedPreferences, login: GsLogin) {
++        val gs = login.session
++        p.edit()
++            .putString(K_GS, gs.gsToken)
++            .putString(K_GS_BASE, gs.baseUri)
++            .putString(K_GS_REGION, gs.region)
++            .putString(K_GS_OFFERING, gs.offeringId)
++            .putString(K_GS_REGIONS, XcloudRegions.toJson(login.regions))
++            .putLong(K_GS_EXP, gs.expiresAtMs)
++            .apply()
++    }
++
+     // ---------------------------------------------------------------- token transfer untuk /connect
+ 
+     /** Form tukar refresh token live dengan token transfer; client id dan redirect sama dengan login biasa. */
+@@ -598,7 +687,7 @@ internal object XcloudAuth {
+         return parseStamped(json, "xsts", XSTS_FALLBACK_TTL_MS)
+     }
+ 
+-    private fun requestGsLogin(xstsToken: String, offeringId: String): XcloudGsSession {
++    private fun requestGsLogin(xstsToken: String, offeringId: String, wantedRegion: String): GsLogin {
+         val body = JSONObject().put("token", xstsToken).put("offeringId", offeringId)
+         val json = postJson(
+             gsLoginUrl(offeringId),
+@@ -609,25 +698,23 @@ internal object XcloudAuth {
+         )
+         val gsToken = json.stringOrNull("gsToken")
+             ?: throw XcloudAuthException("Respons login GSSV tidak berisi gsToken", "gssv-login")
+-        val names = mutableListOf<String>()
+-        var baseUri: String? = null
+-        val regions = json.optJSONObject("offeringSettings")?.optJSONArray("regions")
+-        if (regions != null) {
+-            for (index in 0 until regions.length()) {
+-                val region = regions.optJSONObject(index) ?: continue
+-                val name = region.optString("name")
+-                names += name
+-                if (name.equals(REGION, ignoreCase = true) && baseUri == null) {
+-                    baseUri = region.stringOrNull("baseUri")?.trimEnd('/')?.takeIf { it.startsWith("https://") }
+-                }
+-            }
+-        }
+-        val resolvedBase = baseUri ?: throw XcloudAuthException(
+-            "Region $REGION tidak ditawarkan server (tersedia: ${names.joinToString().ifEmpty { "kosong" }})",
++        val regions = XcloudRegions.parse(json.optJSONObject("offeringSettings")?.optJSONArray("regions"))
++        // Hanya nama, baseUri, dan penanda default yang dicatat; gsToken dan token lain tidak pernah masuk log.
++        NativeInputDiagnostics.add("xCloud login[$offeringId]: ${regions.size} region ditawarkan: ${XcloudRegions.describe(regions)}")
++        val pick = XcloudRegions.resolve(regions, wantedRegion) ?: throw XcloudAuthException(
++            "Region $wantedRegion tidak ditawarkan server (tersedia: kosong)",
+             "gssv-login",
+         )
++        pick.fallbackReason?.let { NativeInputDiagnostics.add("xCloud login[$offeringId]: $it") }
+         val ttlSeconds = json.optLong("durationInSeconds", 14_400L)
+-        return XcloudGsSession(gsToken, resolvedBase, REGION, System.currentTimeMillis() + ttlSeconds * 1000L, offeringId)
++        val session = XcloudGsSession(
++            gsToken,
++            pick.region.baseUri,
++            pick.region.name,
++            System.currentTimeMillis() + ttlSeconds * 1000L,
++            offeringId,
++        )
++        return GsLogin(session, regions)
+     }
+ 
+     private fun parseStamped(json: JSONObject, step: String, fallbackTtlMs: Long): Stamped {
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudRegions.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudRegions.kt
+new file mode 100644
+index 0000000..f9509de
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudRegions.kt
+@@ -0,0 +1,87 @@
++package com.opencloudgaming.opennow
++
++import org.json.JSONArray
++import org.json.JSONObject
++
++/** Satu entri `offeringSettings.regions[]` dari respons login GSSV. Tidak berisi token apa pun. */
++internal data class XcloudRegion(val name: String, val baseUri: String, val isDefault: Boolean = false)
++
++/** Hasil memilih region: [fallbackReason] terisi bila pilihan user tidak tersedia dan region lain dipakai. */
++internal data class XcloudRegionPick(val region: XcloudRegion, val fallbackReason: String?)
++
++/**
++ * Parsing, serialisasi, dan pemilihan region xCloud. Murni JVM supaya bisa dites tanpa Android.
++ * Daftar region disimpan di prefs (`auth_gs_regions`, `auth_f2p_regions`) sebagai array JSON
++ * `[{"name","baseUri","isDefault"}]` agar urutan server terjaga.
++ */
++internal object XcloudRegions {
++    const val DEFAULT = "JapanEast"
++
++    /** Entri tanpa nama atau dengan baseUri bukan https dibuang. Nama kembar: yang pertama menang. */
++    fun parse(regions: JSONArray?): List<XcloudRegion> {
++        if (regions == null) return emptyList()
++        val out = ArrayList<XcloudRegion>()
++        for (index in 0 until regions.length()) {
++            val item = regions.optJSONObject(index) ?: continue
++            val name = item.optString("name").trim()
++            val base = item.optString("baseUri").trim().trimEnd('/')
++            if (name.isEmpty() || !base.startsWith("https://")) continue
++            if (out.any { it.name.equals(name, ignoreCase = true) }) continue
++            out += XcloudRegion(name, base, item.optBoolean("isDefault", false))
++        }
++        return out
++    }
++
++    fun toJson(regions: List<XcloudRegion>): String {
++        val array = JSONArray()
++        regions.forEach {
++            array.put(JSONObject().put("name", it.name).put("baseUri", it.baseUri).put("isDefault", it.isDefault))
++        }
++        return array.toString()
++    }
++
++    /** Kebalikan [toJson]; teks kosong atau rusak menghasilkan daftar kosong. */
++    fun fromJson(text: String?): List<XcloudRegion> {
++        if (text.isNullOrBlank()) return emptyList()
++        return try {
++            parse(JSONArray(text))
++        } catch (_: Exception) {
++            emptyList()
++        }
++    }
++
++    /** Satu baris ringkas untuk log diagnostik: nama, baseUri, dan penanda default. Hanya data publik. */
++    fun describe(regions: List<XcloudRegion>): String =
++        if (regions.isEmpty()) "kosong"
++        else regions.joinToString("; ") { "${it.name}=${it.baseUri}${if (it.isDefault) " (default)" else ""}" }
++
++    /**
++     * Memilih region untuk [wanted] (kosong berarti [DEFAULT]). Cocok tanpa peduli huruf besar-kecil. Bila tidak ada:
++     * [DEFAULT] bila ditawarkan, kalau tidak entri `isDefault`, kalau tidak entri pertama. Daftar kosong menghasilkan null.
++     */
++    fun resolve(regions: List<XcloudRegion>, wanted: String?): XcloudRegionPick? {
++        if (regions.isEmpty()) return null
++        val target = wanted?.trim().takeUnless { it.isNullOrEmpty() } ?: DEFAULT
++        regions.firstOrNull { it.name.equals(target, ignoreCase = true) }?.let { return XcloudRegionPick(it, null) }
++        regions.firstOrNull { it.name.equals(DEFAULT, ignoreCase = true) }?.let {
++            return XcloudRegionPick(it, "region $target tidak ditawarkan server, memakai ${it.name}")
++        }
++        regions.firstOrNull { it.isDefault }?.let {
++            return XcloudRegionPick(it, "region $target dan $DEFAULT tidak ditawarkan, memakai default server ${it.name}")
++        }
++        val first = regions.first()
++        return XcloudRegionPick(first, "region $target dan $DEFAULT tidak ditawarkan, memakai entri pertama ${first.name}")
++    }
++
++    private val labelPattern = Regex("^([A-Z][a-z]+)(SouthEast|SouthWest|NorthEast|NorthWest|East|West|Central|North|South)$")
++
++    /**
++     * Label ramah untuk nama umum berpola Negara+Arah (`JapanEast` -> `Japan (East)`, `KoreaCentral` ->
++     * `Korea (Central)`); nama lain ditampilkan persis seperti dari server.
++     */
++    fun friendlyLabel(name: String): String {
++        val match = labelPattern.matchEntire(name) ?: return name
++        val direction = match.groupValues[2].replace(Regex("(?<=[a-z])(?=[A-Z])"), " ")
++        return "${match.groupValues[1]} ($direction)"
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+index 6921e93..b147449 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamPrefs.kt
+@@ -20,6 +20,7 @@ internal object XcloudStreamPrefs {
+         bitrateMbps = prefs.getInt(XcloudStreamKeys.BITRATE_MBPS, XcloudStreamSettings.BITRATE_AUTO),
+         fsrEnabled = prefs.getBoolean(XcloudStreamKeys.FSR_ENABLED, false),
+         fsrSharpness = prefs.getFloat(XcloudStreamKeys.FSR_SHARPNESS, XcloudStreamSettings.DEFAULT_FSR_SHARPNESS),
++        region = prefs.getString(XcloudStreamKeys.REGION, null) ?: XcloudRegions.DEFAULT,
+     ).normalized()
+ 
+     fun saveResolution(prefs: SharedPreferences, resolution: XcloudResolution) {
+@@ -34,6 +35,10 @@ internal object XcloudStreamPrefs {
+         prefs.edit().putBoolean(XcloudStreamKeys.FSR_ENABLED, enabled).apply()
+     }
+ 
++    fun saveRegion(prefs: SharedPreferences, region: String) {
++        prefs.edit().putString(XcloudStreamKeys.REGION, region.trim().ifEmpty { XcloudRegions.DEFAULT }).apply()
++    }
++
+     fun saveFsrSharpness(prefs: SharedPreferences, sharpness: Float) {
+         prefs.edit().putFloat(XcloudStreamKeys.FSR_SHARPNESS, XcloudStreamSettings.normalizeSharpness(sharpness)).apply()
+     }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+index 3368ba7..54b8339 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettings.kt
+@@ -33,12 +33,18 @@ internal data class XcloudStreamSettings(
+     val bitrateMbps: Int = BITRATE_AUTO,
+     val fsrEnabled: Boolean = false,
+     val fsrSharpness: Float = DEFAULT_FSR_SHARPNESS,
++    /** Nama region server xCloud (persis seperti di respons login). Berlaku saat sesi baru dimulai. */
++    val region: String = XcloudRegions.DEFAULT,
+ ) {
+     /** Batas bitrate dalam kbps, atau null untuk Auto (tidak ada batas manual yang disisipkan ke SDP). */
+     val bitrateKbps: Int? get() = if (bitrateMbps == BITRATE_AUTO) null else bitrateMbps * 1000
+ 
+     fun normalized(): XcloudStreamSettings =
+-        copy(bitrateMbps = normalizeBitrate(bitrateMbps), fsrSharpness = normalizeSharpness(fsrSharpness))
++        copy(
++            bitrateMbps = normalizeBitrate(bitrateMbps),
++            fsrSharpness = normalizeSharpness(fsrSharpness),
++            region = region.trim().ifEmpty { XcloudRegions.DEFAULT },
++        )
+ 
+     companion object {
+         const val BITRATE_AUTO = 0
+@@ -67,6 +73,7 @@ internal object XcloudStreamKeys {
+     const val BITRATE_MBPS = "stream_bitrate_mbps"
+     const val FSR_ENABLED = "stream_fsr_enabled"
+     const val FSR_SHARPNESS = "stream_fsr_sharpness"
++    const val REGION = "stream_region"
+     const val TOUCH_PREFIX = "touch_"
+ 
+     fun touchKey(id: String, axis: Char): String = "$TOUCH_PREFIX${id}_$axis"
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+index be1427b..50f62f7 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudStreamSettingsUi.kt
+@@ -102,6 +102,8 @@ internal fun XcloudStreamSettingsDialog(onDismiss: () -> Unit) {
+     val context = LocalContext.current
+     val prefs = remember { XcloudStreamPrefs.prefs(context) }
+     var settings by remember { mutableStateOf(XcloudStreamPrefs.load(prefs)) }
++    // Daftar region asli dari login terakhir; kosong sampai satu login GSSV pernah berhasil sejak patch ini.
++    val regions = remember { XcloudAuth.savedRegions(context) }
+     val shape = RoundedCornerShape(16.dp)
+     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+         Column(
+@@ -135,6 +137,22 @@ internal fun XcloudStreamSettingsDialog(onDismiss: () -> Unit) {
+                     XcloudStreamPrefs.saveBitrate(prefs, choice)
+                 }
+             }
++            SettingBlock(
++                "Region server",
++                if (regions.isEmpty()) {
++                    "Berlaku saat sesi baru dimulai. Daftar region belum dimuat: login ulang xCloud atau mulai satu sesi agar daftar muncul."
++                } else {
++                    "Berlaku saat sesi baru dimulai."
++                },
++            ) {
++                // Pilihan hanya dari region yang benar-benar ditawarkan server; tanpa daftar, tampilkan region aktif saja.
++                val names = if (regions.isEmpty()) listOf(settings.region) else regions.map { it.name }
++                val selected = names.firstOrNull { it.equals(settings.region, ignoreCase = true) } ?: settings.region
++                StreamChoices(names, selected, { XcloudRegions.friendlyLabel(it) }) { choice ->
++                    settings = settings.copy(region = choice)
++                    XcloudStreamPrefs.saveRegion(prefs, choice)
++                }
++            }
+             SettingBlock("Rasio Layar", "Output konsol xCloud dikunci 16:9 oleh server agar tidak terpotong.") {
+                 StreamChoices(listOf("16:9 (Fit - Tetap)"), "16:9 (Fit - Tetap)", { it }) { }
+             }
+diff --git a/android/app/src/test/java/com/opencloudgaming/opennow/XcloudRegionsTest.kt b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudRegionsTest.kt
+new file mode 100644
+index 0000000..ee1a1f9
+--- /dev/null
++++ b/android/app/src/test/java/com/opencloudgaming/opennow/XcloudRegionsTest.kt
+@@ -0,0 +1,107 @@
++package com.opencloudgaming.opennow
++
++import org.json.JSONArray
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class XcloudRegionsTest {
++    private val sample = """
++        [
++          {"name":"AustraliaEast","baseUri":"https://aue.example.test/","isDefault":false},
++          {"name":"JapanEast","baseUri":"https://jpe.example.test","isDefault":true},
++          {"name":"KoreaCentral","baseUri":"https://krc.example.test","isDefault":false},
++          {"name":"IndiaCentral","baseUri":"https://inc.example.test"},
++          {"name":"","baseUri":"https://nameless.example.test"},
++          {"name":"Broken","baseUri":"http://insecure.example.test"},
++          {"name":"japaneast","baseUri":"https://dup.example.test"}
++        ]
++    """.trimIndent()
++
++    private fun regions() = XcloudRegions.parse(JSONArray(sample))
++
++    @Test
++    fun parseKeepsValidEntriesTrimsSlashAndDropsBadOnes() {
++        val list = regions()
++        assertEquals(listOf("AustraliaEast", "JapanEast", "KoreaCentral", "IndiaCentral"), list.map { it.name })
++        assertEquals("https://aue.example.test", list[0].baseUri)
++        assertTrue(list[1].isDefault)
++        assertEquals(false, list[3].isDefault)
++        assertEquals(emptyList<XcloudRegion>(), XcloudRegions.parse(null))
++    }
++
++    @Test
++    fun jsonRoundTripKeepsOrderAndFlags() {
++        val list = regions()
++        assertEquals(list, XcloudRegions.fromJson(XcloudRegions.toJson(list)))
++    }
++
++    @Test
++    fun fromJsonToleratesBlankAndGarbage() {
++        assertEquals(emptyList<XcloudRegion>(), XcloudRegions.fromJson(null))
++        assertEquals(emptyList<XcloudRegion>(), XcloudRegions.fromJson(""))
++        assertEquals(emptyList<XcloudRegion>(), XcloudRegions.fromJson("{not json"))
++        assertEquals(emptyList<XcloudRegion>(), XcloudRegions.fromJson("""{"name":"JapanEast"}"""))
++    }
++
++    @Test
++    fun resolveMatchesWantedIgnoringCaseWithoutFallback() {
++        val pick = XcloudRegions.resolve(regions(), "koreacentral")
++        assertNotNull(pick)
++        assertEquals("KoreaCentral", pick!!.region.name)
++        assertNull(pick.fallbackReason)
++    }
++
++    @Test
++    fun blankWantedMeansJapanEast() {
++        assertEquals("JapanEast", XcloudRegions.resolve(regions(), null)!!.region.name)
++        assertEquals("JapanEast", XcloudRegions.resolve(regions(), "  ")!!.region.name)
++    }
++
++    @Test
++    fun missingRegionFallsBackToJapanEastWithReason() {
++        val pick = XcloudRegions.resolve(regions(), "BrazilSouth")!!
++        assertEquals("JapanEast", pick.region.name)
++        assertTrue(pick.fallbackReason!!.contains("BrazilSouth"))
++    }
++
++    @Test
++    fun withoutJapanEastFallsBackToServerDefaultThenFirst() {
++        val noJapan = listOf(
++            XcloudRegion("AustraliaEast", "https://a"),
++            XcloudRegion("KoreaCentral", "https://k", isDefault = true),
++        )
++        assertEquals("KoreaCentral", XcloudRegions.resolve(noJapan, "BrazilSouth")!!.region.name)
++        val noDefault = noJapan.map { it.copy(isDefault = false) }
++        val pick = XcloudRegions.resolve(noDefault, "BrazilSouth")!!
++        assertEquals("AustraliaEast", pick.region.name)
++        assertTrue(pick.fallbackReason!!.contains("pertama"))
++    }
++
++    @Test
++    fun emptyListResolvesToNull() {
++        assertNull(XcloudRegions.resolve(emptyList(), "JapanEast"))
++    }
++
++    @Test
++    fun friendlyLabelsForCommonNamesAndRawForOthers() {
++        assertEquals("Japan (East)", XcloudRegions.friendlyLabel("JapanEast"))
++        assertEquals("Australia (East)", XcloudRegions.friendlyLabel("AustraliaEast"))
++        assertEquals("Australia (South East)", XcloudRegions.friendlyLabel("AustraliaSouthEast"))
++        assertEquals("Korea (Central)", XcloudRegions.friendlyLabel("KoreaCentral"))
++        assertEquals("India (Central)", XcloudRegions.friendlyLabel("IndiaCentral"))
++        // Pola lain tetap mentah.
++        assertEquals("WestEurope", XcloudRegions.friendlyLabel("WestEurope"))
++        assertEquals("UKSouth", XcloudRegions.friendlyLabel("UKSouth"))
++        assertEquals("EastUS2", XcloudRegions.friendlyLabel("EastUS2"))
++    }
++
++    @Test
++    fun describeListsNamesAndBaseUrisOnly() {
++        val text = XcloudRegions.describe(regions().take(2))
++        assertEquals("AustraliaEast=https://aue.example.test; JapanEast=https://jpe.example.test (default)", text)
++        assertEquals("kosong", XcloudRegions.describe(emptyList()))
++    }
++}
