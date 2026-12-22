@@ -1,0 +1,113 @@
+diff --git a/android/app/src/main/cpp/xcloud_lsfg_bench.cpp b/android/app/src/main/cpp/xcloud_lsfg_bench.cpp
+index 7c4a894a..6da92f3f 100644
+--- a/android/app/src/main/cpp/xcloud_lsfg_bench.cpp
++++ b/android/app/src/main/cpp/xcloud_lsfg_bench.cpp
+@@ -14,6 +14,7 @@
+ #include <map>
+ #include <mutex>
+ #include <sstream>
++#include <stdexcept>
+ #include <string>
+ #include <vector>
+ 
+@@ -82,19 +83,26 @@ std::vector<uint8_t> loadShader(const std::string &directory, const std::string
+ struct Buffers {
+     using Allocate = int (*)(const AHardwareBuffer_Desc *, AHardwareBuffer **);
+     using Release = void (*)(AHardwareBuffer *);
++    using Describe = void (*)(const AHardwareBuffer *, AHardwareBuffer_Desc *);
++    using Lock = int (*)(AHardwareBuffer *, uint64_t, int32_t, const ARect *, void **);
++    using Unlock = int (*)(AHardwareBuffer *, int32_t *);
+     void *library = dlopen("libandroid.so", RTLD_NOW);
+     Allocate allocate = library ? reinterpret_cast<Allocate>(dlsym(library, "AHardwareBuffer_allocate")) : nullptr;
+     Release release = library ? reinterpret_cast<Release>(dlsym(library, "AHardwareBuffer_release")) : nullptr;
++    Describe describe = library ? reinterpret_cast<Describe>(dlsym(library, "AHardwareBuffer_describe")) : nullptr;
++    Lock lock = library ? reinterpret_cast<Lock>(dlsym(library, "AHardwareBuffer_lock")) : nullptr;
++    Unlock unlock = library ? reinterpret_cast<Unlock>(dlsym(library, "AHardwareBuffer_unlock")) : nullptr;
+     std::vector<AHardwareBuffer *> items;
+ 
+     bool create(uint32_t width, uint32_t height) {
+-        if (!allocate || !release) return false;
++        if (!allocate || !release || !describe || !lock || !unlock) return false;
+         AHardwareBuffer_Desc desc{};
+         desc.width = width;
+         desc.height = height;
+         desc.layers = 1;
+         desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+-        desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
++        desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
++                     AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
+         for (int i = 0; i < 3; i++) {
+             AHardwareBuffer *buffer = nullptr;
+             if (allocate(&desc, &buffer) != 0 || !buffer) return false;
+@@ -103,6 +111,33 @@ struct Buffers {
+         return true;
+     }
+ 
++    bool fill(size_t index, uint8_t value) {
++        AHardwareBuffer_Desc desc{};
++        describe(items[index], &desc);
++        void *pixels = nullptr;
++        if (lock(items[index], AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &pixels) != 0) return false;
++        std::memset(pixels, value, static_cast<size_t>(desc.stride) * desc.height * 4);
++        return unlock(items[index], nullptr) == 0;
++    }
++
++    bool interpolated(size_t index) {
++        AHardwareBuffer_Desc desc{};
++        describe(items[index], &desc);
++        void *pixels = nullptr;
++        if (lock(items[index], AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, nullptr, &pixels) != 0) return false;
++        const auto *bytes = static_cast<const uint8_t *>(pixels);
++        int good = 0, total = 0;
++        for (uint32_t y = 8; y < desc.height; y += 37) {
++            for (uint32_t x = 8; x < desc.width; x += 41) {
++                const uint8_t green = bytes[(static_cast<size_t>(y) * desc.stride + x) * 4 + 1];
++                good += green >= 48 && green <= 208 ? 1 : 0;
++                total++;
++            }
++        }
++        unlock(items[index], nullptr);
++        return total > 0 && good * 10 >= total * 9;
++    }
++
+     ~Buffers() {
+         for (auto *buffer : items) release(buffer);
+         if (library) dlclose(library);
+@@ -125,18 +160,26 @@ std::string measure(const std::string &directory, uint32_t width, uint32_t heigh
+             VK_FORMAT_R8G8B8A8_UNORM);
+         std::vector<double> times;
+         const auto start = std::chrono::steady_clock::now();
++        int valid = 0;
+         for (int i = 0; i < 33 && (i < 8 || milliseconds(start) < 8000.0); i++) {
++            if (!buffers.fill(0, 64) || !buffers.fill(1, 192) || !buffers.fill(2, 0)) {
++                throw std::runtime_error("buffer tidak bisa diisi CPU");
++            }
+             const auto frame = std::chrono::steady_clock::now();
+             LSFG_3_1P::presentContext(context, -1, {});
+             LSFG_3_1P::waitIdle();
+-            if (i >= 3) times.push_back(milliseconds(frame));
++            const double elapsed = milliseconds(frame);
++            if (i < 3) continue;
++            times.push_back(elapsed);
++            valid += buffers.interpolated(2) ? 1 : 0;
+         }
+         std::sort(times.begin(), times.end());
+         double total = 0;
+         for (const double time : times) total += time;
+         out.precision(1);
+         out << std::fixed << "rata=" << total / times.size() << "ms median=" << times[times.size() / 2]
+-            << " p95=" << times[(times.size() - 1) * 95 / 100] << " max=" << times.back() << " n=" << times.size();
++            << " p95=" << times[(times.size() - 1) * 95 / 100] << " max=" << times.back() << " n=" << times.size()
++            << " valid=" << valid << "/" << times.size();
+     } catch (const std::exception &error) {
+         out << "gagal: " << error.what();
+     }
+@@ -163,7 +206,7 @@ Java_com_opencloudgaming_opennow_XcloudLsfgBenchNative_run(JNIEnv *env, jobject,
+     if (!lock.owns_lock()) return env->NewStringUTF("benchmark masih berjalan");
+     const std::string directory = text(env, shaderDir);
+     const std::string path = text(env, reportPath);
+-    std::string report = "LSFG 3.1P benchmark 2x\n";
++    std::string report = "LSFG 3.1P benchmark 2x v2\n";
+     const auto append = [&](const std::string &part) {
+         report += part;
+         std::ofstream(path, std::ios::trunc) << report;
