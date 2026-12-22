@@ -1,0 +1,155 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+index 6d4154b5..88ef8b80 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudActivity.kt
+@@ -662,42 +662,47 @@ private class XcloudNativeSession(private val context: Context) {
+     private var attachedTrack: VideoTrack? = null
+ 
+     /** Returns once ICE is connected; the caller then runs [keepAlive]. */
+-    suspend fun connect(productId: String, onProgress: (message: String, step: Int, etaSeconds: Int?) -> Unit) {
++    suspend fun connect(productId: String, origin: String?, onProgress: (message: String, step: Int, etaSeconds: Int?) -> Unit) {
+         var step = XCLOUD_STEP_FIND
+         var etaSeconds: Int? = null
+         val onStatus: (String) -> Unit = { message -> onProgress(message, step, etaSeconds) }
+         onStatus("Masuk ke akun xCloud...")
+-        val gs = XcloudAuth.ensureGsSession(context)
+-        var sessionClient = newSessionClient(gs)
+-        onStatus("Mencari game di ${gs.region}...")
+-        val title = sessionClient.resolveTitleId(productId)
+-        onStatus("Membuat sesi stream...")
+-        val created = try {
+-            sessionClient.startPlay(title.titleId, entitlement = title.entitlement)
+-        } catch (denied: XcloudSessionException) {
+-            // Akun tanpa hak main di offering berbayar: coba sekali lewat offering free-to-play (judul gratis seperti Fortnite).
+-            if (!shouldRetryWithF2p(denied.message, gs.offeringId)) throw denied
+-            onStatus("Judul ini tidak termasuk langganan akun, mencoba jalur free-to-play...")
+-            val f2pGs = try {
+-                XcloudAuth.ensureGsSession(context, XcloudAuth.OFFERING_F2P)
+-            } catch (error: XcloudAuthException) {
+-                throw XcloudSessionException(
+-                    "${denied.message} | jalur ${XcloudAuth.OFFERING_F2P} gagal disiapkan: ${error.message}",
+-                    denied.httpCode,
+-                    error,
+-                )
+-            }
+-            val f2pClient = newSessionClient(f2pGs)
+-            try {
+-                f2pClient.startPlay(title.titleId, entitlement = title.entitlement).also { sessionClient = f2pClient }
+-            } catch (second: XcloudSessionException) {
+-                throw XcloudSessionException(
+-                    "${second.message} | offering ${gs.offeringId} sebelumnya juga NoEntitlement",
+-                    second.httpCode,
+-                    second,
+-                )
++        val primary = XcloudAuth.ensureGsSession(context)
++        var launched: Pair<XcloudSessionClient, XcloudSession>? = null
++        val failures = ArrayList<IOException>()
++        for (offering in xcloudOfferingOrder(primary.offeringId, origin)) {
++            var refresh = false
++            while (launched == null) {
++                try {
++                    val gs = when {
++                        refresh -> XcloudAuth.refreshGsSession(context, offering)
++                        offering == primary.offeringId -> primary
++                        offering == XcloudAuth.OFFERING_F2P -> XcloudAuth.ensureGsSession(context, offering)
++                        else -> XcloudAuth.refreshGsSession(context, offering)
++                    }
++                    val attempt = newSessionClient(gs)
++                    onStatus("Mencari game di ${gs.region}...")
++                    val title = attempt.resolveTitleId(productId)
++                    onStatus("Membuat sesi stream...")
++                    launched = attempt to attempt.startPlay(title.titleId, entitlement = title.entitlement)
++                } catch (error: IOException) {
++                    NativeInputDiagnostics.add(describeXcloudLaunchFailure(offering, origin, error))
++                    if (!refresh && xcloudShouldRefreshToken(error)) {
++                        refresh = true
++                        continue
++                    }
++                    failures += error
++                    if (!xcloudShouldSwitchOffering(error)) throw error
++                    break
++                }
+             }
++            if (launched != null) break
+         }
++        val (sessionClient, created) = launched ?: throw XcloudSessionException(
++            failures.joinToString(" | ") { it.message.orEmpty() },
++            failures.lastOrNull()?.let(::xcloudHttpCode),
++            failures.firstOrNull(),
++        )
+         client = sessionClient
+         session = created
+         var currentState = ""
+@@ -923,7 +928,7 @@ private fun XcloudNativePlayerScreen(productId: String, title: String?, coverUrl
+     // The whole play runs in this one effect, so leaving the screen cancels a pending queue wait too.
+     LaunchedEffect(Unit) {
+         try {
+-            native.connect(productId) { message, step, eta -> state = XcloudNativeState.Loading(message, step, eta) }
++            native.connect(productId, origin) { message, step, eta -> state = XcloudNativeState.Loading(message, step, eta) }
+             if (state !is XcloudNativeState.Streaming) state = XcloudNativeState.Loading("Menunggu video dari server...", XCLOUD_STEP_CONNECT)
+             connected = true
+             native.keepAlive()
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+index 6b6ac333..ec7268a4 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+@@ -457,6 +457,15 @@ internal object XcloudAuth {
+         login.session
+     }
+ 
++    suspend fun refreshGsSession(context: Context, offeringId: String): XcloudGsSession = withContext(Dispatchers.IO) {
++        val p = prefs(context)
++        dropStaleClientTokens(p)
++        val login = requestGsLogin(obtainXsts(p), offeringId, wantedRegion(p))
++        val mainOffering = readGs(p)?.offeringId
++        if (offeringId == OFFERING_F2P && mainOffering != OFFERING_F2P) saveF2pGs(p, login) else saveMainGs(p, login)
++        login.session
++    }
++
+     /**
+      * XSTS yang masih berlaku, atau diturunkan dari token tersimpan yang paling dekat ke hasil (user, live, lalu
+      * refresh token). Bila semuanya habis: [XcloudAuthException] dengan step "session".
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOfferingFallback.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOfferingFallback.kt
+new file mode 100644
+index 00000000..139023cd
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOfferingFallback.kt
+@@ -0,0 +1,38 @@
++package com.opencloudgaming.opennow
++
++private val INVALID_OFFERING = Regex("InvalidOffering|offering[^|]{0,40}(invalid|not valid)", RegexOption.IGNORE_CASE)
++private val ERROR_CODE = Regex("\\\\?\"code\\\\?\"\\s*:\\s*\\\\?\"([A-Za-z0-9_]+)")
++
++internal fun xcloudOfferingOrder(currentOfferingId: String, origin: String?): List<String> {
++    val first = if (origin == XCLOUD_ORIGIN_OWNED) XcloudAuth.OFFERING_PAID else currentOfferingId
++    val other = if (first == XcloudAuth.OFFERING_F2P) XcloudAuth.OFFERING_PAID else XcloudAuth.OFFERING_F2P
++    return listOf(first, other)
++}
++
++internal fun xcloudHttpCode(error: Throwable): Int? = when (error) {
++    is XcloudSessionException -> error.httpCode
++    is XcloudAuthException -> error.httpCode
++    else -> null
++}
++
++internal fun xcloudShouldSwitchOffering(error: Throwable): Boolean {
++    val message = error.message.orEmpty()
++    val code = xcloudHttpCode(error)
++    if (error is XcloudAuthException) return error.step == "gssv-login" && code != null && code in 400..499
++    return isNoEntitlementFailure(message) || code == 403 ||
++        (code != null && code in 400..499 && INVALID_OFFERING.containsMatchIn(message)) ||
++        (message.startsWith("[titles]") && message.contains("tidak ada di daftar"))
++}
++
++internal fun xcloudShouldRefreshToken(error: Throwable): Boolean {
++    val code = xcloudHttpCode(error)
++    return error is XcloudSessionException && (code == 401 || code == 403) && !isNoEntitlementFailure(error.message)
++}
++
++internal fun describeXcloudLaunchFailure(offeringId: String, origin: String?, error: Throwable): String {
++    val message = error.message.orEmpty()
++    val errorCode = if (isNoEntitlementFailure(message)) "NoEntitlement"
++        else ERROR_CODE.find(message)?.groupValues?.get(1) ?: error.javaClass.simpleName
++    return "xCloud launch gagal: offeringId=$offeringId origin=${origin ?: "-"} " +
++        "http=${xcloudHttpCode(error) ?: "-"} code=$errorCode"
++}
