@@ -1,0 +1,60 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+index 6c731dd5..1783259a 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+@@ -706,13 +706,7 @@ internal object XcloudAuth {
+ 
+     private fun requestGsLogin(xstsToken: String, offeringId: String, wantedRegion: String, loginIp: String): GsLogin {
+         val body = JSONObject().put("token", xstsToken).put("offeringId", offeringId)
+-        val json = postJson(
+-            gsLoginUrl(offeringId),
+-            body,
+-            "gssv-login",
+-            XcloudLoginIp.headers(loginIp) + ("x-gssv-client" to "XboxComBrowser"),
+-            Xcloud.USER_AGENT,
+-        )
++        val json = postGsLogin(body, offeringId, loginIp)
+         val gsToken = json.stringOrNull("gsToken")
+             ?: throw XcloudAuthException("Respons login GSSV tidak berisi gsToken", "gssv-login")
+         val regions = XcloudRegions.parse(json.optJSONObject("offeringSettings")?.optJSONArray("regions"))
+@@ -734,6 +728,40 @@ internal object XcloudAuth {
+         return GsLogin(session, regions)
+     }
+ 
++    /**
++     * Login GSSV. Bila offering F2P dijawab 403, dicoba lagi tanpa User-Agent browser (seperti XStreaming) dengan
++     * beberapa region login. Tiap percobaan dicatat di log diagnostik.
++     */
++    private fun postGsLogin(body: JSONObject, offeringId: String, loginIp: String): JSONObject {
++        fun attempt(ip: String, userAgent: String?): JSONObject {
++            val label = "offering=$offeringId ip=${ip.ifBlank { "default" }} ua=${if (userAgent == null) "okhttp" else "browser"}"
++            val headers = XcloudLoginIp.headers(ip) + ("x-gssv-client" to "XboxComBrowser")
++            try {
++                val json = postJson(gsLoginUrl(offeringId), body, "gssv-login", headers, userAgent)
++                NativeInputDiagnostics.add("xCloud gssv-login ok $label")
++                return json
++            } catch (error: XcloudAuthException) {
++                NativeInputDiagnostics.add("xCloud gssv-login gagal $label http=${error.httpCode}")
++                throw error
++            }
++        }
++        var failure: XcloudAuthException
++        try {
++            return attempt(loginIp, Xcloud.USER_AGENT)
++        } catch (error: XcloudAuthException) {
++            if (!offeringId.endsWith("f2p") || error.httpCode != 403) throw error
++            failure = error
++        }
++        for (ip in listOf(loginIp, "4.2.2.2", "143.244.47.65", "").distinct()) {
++            try {
++                return attempt(ip, null)
++            } catch (error: XcloudAuthException) {
++                failure = error
++            }
++        }
++        throw failure
++    }
++
+     private fun parseStamped(json: JSONObject, step: String, fallbackTtlMs: Long): Stamped {
+         val token = json.stringOrNull("Token") ?: throw XcloudAuthException("Respons $step tidak berisi Token", step)
+         val hash = json.optJSONObject("DisplayClaims")?.optJSONArray("xui")?.optJSONObject(0)?.stringOrNull("uhs")
