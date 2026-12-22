@@ -1,0 +1,22 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOfferingFallback.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOfferingFallback.kt
+index 139023cd..31f2936f 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOfferingFallback.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOfferingFallback.kt
+@@ -1,6 +1,7 @@
+ package com.opencloudgaming.opennow
+ 
+ private val INVALID_OFFERING = Regex("InvalidOffering|offering[^|]{0,40}(invalid|not valid)", RegexOption.IGNORE_CASE)
++private val FAILED_STEP = Regex("^\\[([A-Za-z0-9_-]+)\\]")
+ private val ERROR_CODE = Regex("\\\\?\"code\\\\?\"\\s*:\\s*\\\\?\"([A-Za-z0-9_]+)")
+ 
+ internal fun xcloudOfferingOrder(currentOfferingId: String, origin: String?): List<String> {
+@@ -33,6 +34,8 @@ internal fun describeXcloudLaunchFailure(offeringId: String, origin: String?, er
+     val message = error.message.orEmpty()
+     val errorCode = if (isNoEntitlementFailure(message)) "NoEntitlement"
+         else ERROR_CODE.find(message)?.groupValues?.get(1) ?: error.javaClass.simpleName
++    val step = FAILED_STEP.find(message)?.groupValues?.get(1) ?: "-"
++    val detail = message.replace(Regex("\\s+"), " ").trim().take(260)
+     return "xCloud launch gagal: offeringId=$offeringId origin=${origin ?: "-"} " +
+-        "http=${xcloudHttpCode(error) ?: "-"} code=$errorCode"
++        "http=${xcloudHttpCode(error) ?: "-"} code=$errorCode step=$step reason=$detail"
+ }
