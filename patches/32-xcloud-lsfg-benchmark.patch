@@ -1,0 +1,350 @@
+diff --git a/android/app/licenses/lsfg-vk-MIT.txt b/android/app/licenses/lsfg-vk-MIT.txt
+new file mode 100644
+index 00000000..b5c8a3ea
+--- /dev/null
++++ b/android/app/licenses/lsfg-vk-MIT.txt
+@@ -0,0 +1,21 @@
++## MIT License
++
++Copyright (c) 2025 lsfg-vk
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/android/app/licenses/volk-MIT.txt b/android/app/licenses/volk-MIT.txt
+new file mode 100644
+index 00000000..782051ab
+--- /dev/null
++++ b/android/app/licenses/volk-MIT.txt
+@@ -0,0 +1,19 @@
++Copyright (c) 2018-2025 Arseny Kapoulkine
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/android/app/proguard-rules.pro b/android/app/proguard-rules.pro
+index 5187fde2..e403f927 100644
+--- a/android/app/proguard-rules.pro
++++ b/android/app/proguard-rules.pro
+@@ -16,3 +16,4 @@
+     @android.webkit.JavascriptInterface <methods>;
+ }
+ -keep class com.opencloudgaming.opennow.XcloudLsfgNative { *; }
++-keep class com.opencloudgaming.opennow.XcloudLsfgBenchNative { *; }
+diff --git a/android/app/src/main/cpp/CMakeLists.txt b/android/app/src/main/cpp/CMakeLists.txt
+index 9357bf48..2bb0bb22 100644
+--- a/android/app/src/main/cpp/CMakeLists.txt
++++ b/android/app/src/main/cpp/CMakeLists.txt
+@@ -30,3 +30,40 @@ target_link_libraries(
+     vulkan
+     ${dl-lib}
+ )
++
++include(FetchContent)
++
++FetchContent_Declare(
++    volk
++    URL https://github.com/zeux/volk/archive/be3dbd49bf77052665e96b6c7484af855e7e5f67.tar.gz
++    URL_HASH SHA256=295d6de2bccb4e46f77d4173ba42c9513a66623071e80ceb597e9d95de73cc32
++)
++FetchContent_Declare(
++    lsfgvk
++    URL https://github.com/FrankBarretta/lsfg-vk-android/archive/b55b1820c81294b62c787384462eaef9bb6d6e7d.tar.gz
++    URL_HASH SHA256=7e94d9ca3bfc0bb14d2282180e5504e6f26b6feaefca948d94638fbd0560f58a
++)
++FetchContent_GetProperties(volk)
++if(NOT volk_POPULATED)
++    FetchContent_Populate(volk)
++endif()
++FetchContent_GetProperties(lsfgvk)
++if(NOT lsfgvk_POPULATED)
++    FetchContent_Populate(lsfgvk)
++endif()
++
++add_library(volk STATIC ${volk_SOURCE_DIR}/volk.c)
++target_include_directories(volk PUBLIC ${volk_SOURCE_DIR})
++target_compile_definitions(volk PUBLIC VK_USE_PLATFORM_ANDROID_KHR=1)
++
++add_subdirectory(${lsfgvk_SOURCE_DIR}/framegen ${CMAKE_CURRENT_BINARY_DIR}/lsfg-framegen EXCLUDE_FROM_ALL)
++
++add_library(xcloud_lsfg_bench SHARED xcloud_lsfg_bench.cpp)
++
++target_link_libraries(
++    xcloud_lsfg_bench
++    lsfg-vk-framegen
++    volk
++    ${log-lib}
++    ${dl-lib}
++)
+diff --git a/android/app/src/main/cpp/xcloud_lsfg_bench.cpp b/android/app/src/main/cpp/xcloud_lsfg_bench.cpp
+new file mode 100644
+index 00000000..7c4a894a
+--- /dev/null
++++ b/android/app/src/main/cpp/xcloud_lsfg_bench.cpp
+@@ -0,0 +1,184 @@
++#include <android/hardware_buffer.h>
++#include <dlfcn.h>
++#include <jni.h>
++
++#include <lsfg_3_1p.hpp>
++
++#include <algorithm>
++#include <chrono>
++#include <cstdint>
++#include <cstring>
++#include <exception>
++#include <fstream>
++#include <iterator>
++#include <map>
++#include <mutex>
++#include <sstream>
++#include <string>
++#include <vector>
++
++namespace {
++
++std::mutex running;
++
++std::vector<uint8_t> denseBindings(std::vector<uint8_t> blob) {
++    if (blob.size() < 20 || blob.size() % 4 != 0) return {};
++    std::vector<uint32_t> words(blob.size() / 4);
++    std::memcpy(words.data(), blob.data(), blob.size());
++    if (words[0] != 0x07230203u) return {};
++    std::map<uint32_t, int> kindOfType;
++    std::map<uint32_t, uint32_t> pointee, variableType;
++    struct Site { uint32_t variable; uint32_t binding; size_t word; int kind; };
++    std::vector<Site> sites;
++    for (size_t at = 5; at < words.size();) {
++        const uint32_t length = words[at] >> 16;
++        const uint32_t op = words[at] & 0xFFFF;
++        if (length == 0 || at + length > words.size()) return {};
++        if (op == 54) break;
++        if (op == 30 && length >= 2) kindOfType[words[at + 1]] = 0;
++        if (op == 26 && length >= 2) kindOfType[words[at + 1]] = 1;
++        if (op == 27 && length >= 2) kindOfType[words[at + 1]] = 2;
++        if (op == 25 && length >= 9) kindOfType[words[at + 1]] = words[at + 7] == 2 ? 3 : 2;
++        if (op == 32 && length == 4) pointee[words[at + 1]] = words[at + 3];
++        if (op == 59 && length >= 4) variableType[words[at + 2]] = words[at + 1];
++        if (op == 71 && length == 4 && words[at + 2] == 33) sites.push_back({words[at + 1], words[at + 3], at + 3, -1});
++        at += length;
++    }
++    for (auto &site : sites) {
++        const auto found = kindOfType.find(pointee[variableType[site.variable]]);
++        if (found == kindOfType.end()) return {};
++        site.kind = found->second;
++    }
++    std::stable_sort(sites.begin(), sites.end(), [](const Site &a, const Site &b) {
++        return a.kind != b.kind ? a.kind < b.kind : a.binding < b.binding;
++    });
++    for (size_t i = 0; i < sites.size(); i++) words[sites[i].word] = static_cast<uint32_t>(i);
++    std::memcpy(blob.data(), words.data(), blob.size());
++    return blob;
++}
++
++uint32_t resourceId(const std::string &name) {
++    static const std::map<std::string, uint32_t> table = {
++        {"p_mipmaps", 255},  {"p_generate", 256},
++        {"p_alpha[0]", 290}, {"p_alpha[1]", 291}, {"p_alpha[2]", 292}, {"p_alpha[3]", 293},
++        {"p_beta[0]", 298},  {"p_beta[1]", 299},  {"p_beta[2]", 300},  {"p_beta[3]", 301},  {"p_beta[4]", 302},
++        {"p_gamma[0]", 280}, {"p_gamma[1]", 282}, {"p_gamma[2]", 283}, {"p_gamma[3]", 284}, {"p_gamma[4]", 285},
++        {"p_delta[0]", 280}, {"p_delta[1]", 286}, {"p_delta[2]", 287}, {"p_delta[3]", 288}, {"p_delta[4]", 289},
++        {"p_delta[5]", 281}, {"p_delta[6]", 294}, {"p_delta[7]", 295}, {"p_delta[8]", 296}, {"p_delta[9]", 297},
++    };
++    const auto found = table.find(name);
++    return found == table.end() ? 0 : found->second;
++}
++
++std::vector<uint8_t> loadShader(const std::string &directory, const std::string &name, bool fp16) {
++    const uint32_t id = resourceId(name);
++    if (id == 0) return {};
++    std::ifstream file(directory + (fp16 ? "/fp16/" : "/fp32/") + std::to_string(id + (fp16 ? 49 : 98)) + ".spv",
++                       std::ios::binary);
++    if (!file) return {};
++    return denseBindings({std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()});
++}
++
++struct Buffers {
++    using Allocate = int (*)(const AHardwareBuffer_Desc *, AHardwareBuffer **);
++    using Release = void (*)(AHardwareBuffer *);
++    void *library = dlopen("libandroid.so", RTLD_NOW);
++    Allocate allocate = library ? reinterpret_cast<Allocate>(dlsym(library, "AHardwareBuffer_allocate")) : nullptr;
++    Release release = library ? reinterpret_cast<Release>(dlsym(library, "AHardwareBuffer_release")) : nullptr;
++    std::vector<AHardwareBuffer *> items;
++
++    bool create(uint32_t width, uint32_t height) {
++        if (!allocate || !release) return false;
++        AHardwareBuffer_Desc desc{};
++        desc.width = width;
++        desc.height = height;
++        desc.layers = 1;
++        desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
++        desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
++        for (int i = 0; i < 3; i++) {
++            AHardwareBuffer *buffer = nullptr;
++            if (allocate(&desc, &buffer) != 0 || !buffer) return false;
++            items.push_back(buffer);
++        }
++        return true;
++    }
++
++    ~Buffers() {
++        for (auto *buffer : items) release(buffer);
++        if (library) dlclose(library);
++    }
++};
++
++double milliseconds(std::chrono::steady_clock::time_point from) {
++    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
++}
++
++std::string measure(const std::string &directory, uint32_t width, uint32_t height, float flow, bool fp16) {
++    Buffers buffers;
++    if (!buffers.create(width, height)) return "alokasi buffer gagal";
++    std::ostringstream out;
++    try {
++        LSFG_3_1P::initialize(0x1463ABAC, false, 1.0f / flow, 1,
++                              [&](const std::string &name) { return loadShader(directory, name, fp16); });
++        const int32_t context = LSFG_3_1P::createContextFromAHB(
++            buffers.items[0], buffers.items[1], {buffers.items[2]}, VkExtent2D{width, height},
++            VK_FORMAT_R8G8B8A8_UNORM);
++        std::vector<double> times;
++        const auto start = std::chrono::steady_clock::now();
++        for (int i = 0; i < 33 && (i < 8 || milliseconds(start) < 8000.0); i++) {
++            const auto frame = std::chrono::steady_clock::now();
++            LSFG_3_1P::presentContext(context, -1, {});
++            LSFG_3_1P::waitIdle();
++            if (i >= 3) times.push_back(milliseconds(frame));
++        }
++        std::sort(times.begin(), times.end());
++        double total = 0;
++        for (const double time : times) total += time;
++        out.precision(1);
++        out << std::fixed << "rata=" << total / times.size() << "ms median=" << times[times.size() / 2]
++            << " p95=" << times[(times.size() - 1) * 95 / 100] << " max=" << times.back() << " n=" << times.size();
++    } catch (const std::exception &error) {
++        out << "gagal: " << error.what();
++    }
++    try {
++        LSFG_3_1P::finalize();
++    } catch (const std::exception &error) {
++        out << " (finalize: " << error.what() << ")";
++    }
++    return out.str();
++}
++
++std::string text(JNIEnv *env, jstring value) {
++    const char *chars = env->GetStringUTFChars(value, nullptr);
++    std::string out = chars ? chars : "";
++    if (chars) env->ReleaseStringUTFChars(value, chars);
++    return out;
++}
++
++}
++
++extern "C" JNIEXPORT jstring JNICALL
++Java_com_opencloudgaming_opennow_XcloudLsfgBenchNative_run(JNIEnv *env, jobject, jstring shaderDir, jstring reportPath) {
++    std::unique_lock<std::mutex> lock(running, std::try_to_lock);
++    if (!lock.owns_lock()) return env->NewStringUTF("benchmark masih berjalan");
++    const std::string directory = text(env, shaderDir);
++    const std::string path = text(env, reportPath);
++    std::string report = "LSFG 3.1P benchmark 2x\n";
++    const auto append = [&](const std::string &part) {
++        report += part;
++        std::ofstream(path, std::ios::trunc) << report;
++    };
++    const struct { uint32_t width, height; float flow; } cases[] = {
++        {1280, 720, 1.0f}, {1280, 720, 0.5f}, {1280, 720, 0.25f}, {960, 540, 0.25f},
++    };
++    for (const bool fp16 : {true, false}) {
++        for (const auto &item : cases) {
++            std::ostringstream label;
++            label << item.width << "x" << item.height << " flow=" << item.flow << (fp16 ? " fp16: " : " fp32: ");
++            append(label.str());
++            append(measure(directory, item.width, item.height, item.flow, fp16) + "\n");
++        }
++    }
++    append("selesai\n");
++    return env->NewStringUTF(report.c_str());
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLsfgProbe.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLsfgProbe.kt
+index 1e1046a6..94b3a1bf 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLsfgProbe.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLsfgProbe.kt
+@@ -49,11 +49,29 @@ private fun runXcloudLsfgProbe(context: Context, source: Uri): String {
+     }
+ }
+ 
++internal object XcloudLsfgBenchNative {
++    external fun run(shaderDir: String, reportPath: String): String
++}
++
++private fun xcloudLsfgBenchReport(context: Context) = File(context.filesDir, "xcloud-lsfg/bench.txt")
++
++private fun runXcloudLsfgBench(context: Context): String = try {
++    System.loadLibrary("xcloud_lsfg_bench")
++    "hp: ${Build.MANUFACTURER} ${Build.MODEL} sdk=${Build.VERSION.SDK_INT}\n" + XcloudLsfgBenchNative.run(
++        File(context.filesDir, "xcloud-lsfg/spv").absolutePath,
++        xcloudLsfgBenchReport(context).absolutePath,
++    )
++} catch (error: UnsatisfiedLinkError) {
++    "library native gagal dimuat: ${error.message}"
++}
++
+ @Composable
+ internal fun XcloudLsfgProbeBlock() {
+     val context = LocalContext.current
+     val scope = rememberCoroutineScope()
+-    var report by remember { mutableStateOf("") }
++    var report by remember {
++        mutableStateOf(xcloudLsfgBenchReport(context).takeIf { it.exists() }?.readText().orEmpty())
++    }
+     var running by remember { mutableStateOf(false) }
+     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+         if (uri != null) {
+@@ -71,6 +89,18 @@ internal fun XcloudLsfgProbeBlock() {
+         Button(enabled = !running, onClick = { picker.launch(arrayOf("*/*")) }) {
+             Text(if (running) "Memeriksa..." else "Pilih Lossless.dll")
+         }
++        Button(
++            enabled = !running && File(context.filesDir, "xcloud-lsfg/spv/fp32").isDirectory,
++            onClick = {
++                running = true
++                scope.launch {
++                    val result = withContext(Dispatchers.IO) { runXcloudLsfgBench(context.applicationContext) }
++                    result.lineSequence().filter { it.isNotBlank() }.forEach { NativeInputDiagnostics.add("xCloud LSFG $it") }
++                    report = result
++                    running = false
++                }
++            },
++        ) { Text(if (running) "Tunggu..." else "Benchmark LSFG") }
+         if (report.isNotEmpty()) {
+             Text(report, color = Color.White, fontSize = 11.sp)
+             Button(onClick = {
