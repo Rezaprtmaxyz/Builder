@@ -1,0 +1,349 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
+index b08f4fce..426e497f 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceDiscoverCatalog.kt
+@@ -42,6 +42,8 @@ internal fun SpaceDiscoverCatalog(games: List<GameInfo>, selectedId: String?, gr
+     var xcloudReload by remember { mutableIntStateOf(0) }
+     var xcloudSelectedId by rememberSaveable { mutableStateOf<String?>(null) }
+     val xcloudGridState = rememberLazyGridState()
++    var xcloudDetailId by rememberSaveable { mutableStateOf<String?>(null) }
++    var xcloudDetailOwned by rememberSaveable { mutableStateOf(false) }
+     LaunchedEffect(source, xcloudReload) {
+         if (source == Xcloud.SOURCE_XCLOUD && (xcloudGames == null || xcloudReload > 0)) {
+             xcloudFailed = false
+@@ -76,6 +78,15 @@ internal fun SpaceDiscoverCatalog(games: List<GameInfo>, selectedId: String?, gr
+         pool.filter { query.isEmpty() || it.title.contains(query, ignoreCase = true) }
+     }
+     val shownSelectedId = if (gfnActive) selectedId else xcloudSelectedId
++    xcloudDetailId?.let { id ->
++        val pool = if (xcloudDetailOwned) ownedResult?.games else XcloudCatalog.cached()
++        pool?.firstOrNull { it.id == id }?.toGameInfo()?.let { game ->
++            XcloudGameDetail(game, onDismiss = { xcloudDetailId = null }) {
++                Xcloud.play(context, game.id, game.title, game.imageUrl,
++                    if (xcloudDetailOwned) XCLOUD_ORIGIN_OWNED else XCLOUD_ORIGIN_GAME_PASS)
++            }
++        }
++    }
+     Column(modifier.fillMaxWidth().spaceArrival("discover-catalog")) {
+         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
+             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+@@ -117,8 +128,12 @@ internal fun SpaceDiscoverCatalog(games: List<GameInfo>, selectedId: String?, gr
+                     SpaceGameTile(game, shownSelectedId == game.id, compact, reduced, showPremiumMarker,
+                         modifier = Modifier.fillMaxWidth().then(if (shownSelectedId == game.id) Modifier.focusRequester(selectedRequester) else Modifier),
+                         onFocused = { if (gfnActive) onFocused(game.id) else xcloudSelectedId = game.id },
+-                        onClick = { if (gfnActive) onSelectGame(game) else Xcloud.play(context, game.id, game.title, game.imageUrl,
+-                            if (ownedActive) XCLOUD_ORIGIN_OWNED else XCLOUD_ORIGIN_GAME_PASS) },
++                        onClick = {
++                            if (gfnActive) onSelectGame(game) else {
++                                xcloudDetailOwned = ownedActive
++                                xcloudDetailId = game.id
++                            }
++                        },
+                         portraitArtwork = true)
+                 }
+             }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
+index 024889e4..b038015c 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/SpaceGameHubWide.kt
+@@ -60,6 +60,7 @@ internal fun SpaceGameHubWide(
+     onRequestRemove: () -> Unit,
+     onDismiss: () -> Unit,
+     onDeleteScreenshot: (String) -> Unit = {},
++    catalogOnly: Boolean = false,
+ ) {
+     val context = LocalContext.current
+     val shortcutScope = rememberCoroutineScope()
+@@ -111,7 +112,7 @@ internal fun SpaceGameHubWide(
+                     overflow = TextOverflow.Ellipsis)
+             }
+             val playedMs = rememberGamePlaytimeMs(game)
+-            if (playedMs > 0L) {
++            if (!catalogOnly && playedMs > 0L) {
+                 Text(stringResource(R.string.game_playtime_line, gamePlaytimeText(playedMs)), color = SpaceMuted,
+                     fontSize = 15.sp, maxLines = 1, modifier = Modifier.testTag("space-hub-playtime"))
+             }
+@@ -126,28 +127,30 @@ internal fun SpaceGameHubWide(
+                     Text(playLabel.uppercase(), color = SpaceInk, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                         maxLines = 1)
+                 }
+-                SpaceIconButton(
+-                    if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+-                    stringResource(if (favorite) R.string.controller_action_unfavorite else R.string.controller_action_favorite),
+-                    Modifier.testTag("space-hub-favorite"), active = favorite, size = 52.dp,
+-                    onClick = { onFavorite(game.id) },
+-                )
+-                SpaceIconButton(Icons.Filled.Share, "Share", Modifier.testTag("space-hub-share"), size = 52.dp) {
+-                    val link = gameStoreDetails(game).firstNotNullOfOrNull { it.url }
+-                    val text = if (link != null) "${game.title}\n$link" else game.title
+-                    runCatching {
+-                        val send = Intent(Intent.ACTION_SEND).apply {
+-                            type = "text/plain"
+-                            putExtra(Intent.EXTRA_TEXT, text)
++                if (!catalogOnly) {
++                    SpaceIconButton(
++                        if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
++                        stringResource(if (favorite) R.string.controller_action_unfavorite else R.string.controller_action_favorite),
++                        Modifier.testTag("space-hub-favorite"), active = favorite, size = 52.dp,
++                        onClick = { onFavorite(game.id) },
++                    )
++                    SpaceIconButton(Icons.Filled.Share, "Share", Modifier.testTag("space-hub-share"), size = 52.dp) {
++                        val link = gameStoreDetails(game).firstNotNullOfOrNull { it.url }
++                        val text = if (link != null) "${game.title}\n$link" else game.title
++                        runCatching {
++                            val send = Intent(Intent.ACTION_SEND).apply {
++                                type = "text/plain"
++                                putExtra(Intent.EXTRA_TEXT, text)
++                            }
++                            context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                         }
+-                        context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                     }
+-                }
+-                SpaceIconButton(Icons.Filled.AddToHomeScreen, stringResource(R.string.game_shortcut_add),
+-                    Modifier.testTag("space-hub-shortcut"), size = 52.dp) {
+-                    shortcutScope.launch {
+-                        val requested = runCatching { GameShortcuts.requestPin(context, game) }.getOrDefault(false)
+-                        if (!requested) Toast.makeText(context, R.string.game_shortcut_unsupported, Toast.LENGTH_LONG).show()
++                    SpaceIconButton(Icons.Filled.AddToHomeScreen, stringResource(R.string.game_shortcut_add),
++                        Modifier.testTag("space-hub-shortcut"), size = 52.dp) {
++                        shortcutScope.launch {
++                            val requested = runCatching { GameShortcuts.requestPin(context, game) }.getOrDefault(false)
++                            if (!requested) Toast.makeText(context, R.string.game_shortcut_unsupported, Toast.LENGTH_LONG).show()
++                        }
+                     }
+                 }
+                 if (connectedTvName != null) {
+@@ -155,7 +158,7 @@ internal fun SpaceGameHubWide(
+                         onClick = { launch(GameDetailsLaunchAction.PlayOnTv) })
+                 }
+             }
+-            GameAvailabilityBanner(game.availability(defaultVariantId), compact = true)
++            if (!catalogOnly) GameAvailabilityBanner(game.availability(defaultVariantId), compact = true)
+         }
+ 
+         // ---- Right: tabs + glass cards ----
+@@ -180,7 +183,7 @@ internal fun SpaceGameHubWide(
+                 when (tab) {
+                     HubTab.Overview -> {
+                         HubAboutCard(game)
+-                        HubFactsCard(game, limit = 7)
++                        HubFactsCard(game, limit = 7, showPlaytime = !catalogOnly)
+                         if (screenshots.isNotEmpty()) HubGalleryCard(game, screenshots, galleryLabel)
+                     }
+                     HubTab.Gallery -> HubCard {
+@@ -194,7 +197,9 @@ internal fun SpaceGameHubWide(
+                                     .testTag("space-gallery-image"))
+                         }
+                     }
+-                    HubTab.Details -> HubCard { SpaceGameDetails(game, defaultVariantId) }
++                    HubTab.Details -> HubCard {
++                        if (catalogOnly) SpaceGameMetadata(game) else SpaceGameDetails(game, defaultVariantId)
++                    }
+                 }
+                 onAddToLibrary?.let { add ->
+                     SpaceControl(stringResource(R.string.boosteroid_add_game), onClick = add)
+@@ -238,7 +243,7 @@ private fun HubAboutCard(game: GameInfo) {
+ }
+ 
+ @Composable
+-private fun HubFactsCard(game: GameInfo, limit: Int) {
++private fun HubFactsCard(game: GameInfo, limit: Int, showPlaytime: Boolean) {
+     val genresLabel = stringResource(R.string.space_ui_genres)
+     val playtimeLabel = stringResource(R.string.game_playtime_label)
+     val playtimeValue = gamePlaytimeText(rememberGamePlaytimeMs(game))
+@@ -246,7 +251,7 @@ private fun HubFactsCard(game: GameInfo, limit: Int) {
+         buildList {
+             val genres = game.genres.map(::formatGameMetadataLabel).filterNot(::isNoisyGameTag).distinct().joinToString(" / ")
+             if (genres.isNotBlank()) add(GameDetailRow(genresLabel, genres))
+-            add(GameDetailRow(playtimeLabel, playtimeValue))
++            if (showPlaytime) add(GameDetailRow(playtimeLabel, playtimeValue))
+             addAll(gameDetailRows(game).filter { it.label != "App ID" && it.label != "Store" && it.label != "Stores" })
+         }.take(limit)
+     }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudCatalog.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudCatalog.kt
+index 072ca1a4..583b4be9 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudCatalog.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudCatalog.kt
+@@ -13,10 +13,50 @@ import okhttp3.Request
+ import org.json.JSONArray
+ import org.json.JSONObject
+ 
+-internal data class XcloudGame(val id: String, val title: String, val coverUrl: String?)
++internal data class XcloudGame(
++    val id: String,
++    val title: String,
++    val coverUrl: String?,
++    val description: String? = null,
++    val publisher: String? = null,
++    val heroUrl: String? = null,
++    val genre: String? = null,
++)
++
++internal fun xcloudGameFromProduct(id: String, title: String, product: JSONObject, coverUrl: String?): XcloudGame {
++    val props = product.optJSONArray("LocalizedProperties")?.optJSONObject(0)
++    val images = props?.optJSONArray("Images")
++    fun text(source: JSONObject?, key: String): String? =
++        source?.takeUnless { it.isNull(key) }?.optString(key)?.takeIf { it.isNotBlank() }
++    val hero = listOf("SuperHeroArt", "TitledHeroArt").firstNotNullOfOrNull { purpose ->
++        (0 until (images?.length() ?: 0)).asSequence()
++            .mapNotNull { images?.optJSONObject(it) }
++            .firstOrNull { it.optString("ImagePurpose") == purpose }
++            ?.let { text(it, "Uri") }
++    }?.let { raw ->
++        val absolute = if (raw.startsWith("//")) "https:$raw" else raw
++        if (absolute.contains('?')) absolute else "$absolute?w=1280&q=85"
++    }
++    return XcloudGame(
++        id, title, coverUrl,
++        description = text(props, "ShortDescription") ?: text(props, "ProductDescription"),
++        publisher = text(props, "PublisherName"),
++        heroUrl = hero,
++        genre = text(product.optJSONObject("Properties"), "Category"),
++    )
++}
+ 
+ /** The public xCloud list, as a [GameInfo] so the Discover grid can draw it with the GFN tile. */
+-internal fun XcloudGame.toGameInfo() = GameInfo(id = id, title = title, imageUrl = coverUrl, searchText = title)
++internal fun XcloudGame.toGameInfo() = GameInfo(
++    id = id,
++    title = title,
++    imageUrl = coverUrl,
++    searchText = title,
++    description = description,
++    publisherName = publisher,
++    tvBannerUrl = heroUrl,
++    genres = listOfNotNull(genre),
++)
+ 
+ /** xbox.com addresses a title by a readable slug plus its product id. */
+ internal fun xcloudLaunchUrl(id: String, title: String?): String {
+@@ -35,7 +75,7 @@ internal object XcloudCatalog {
+         "https://catalog.gamepass.com/sigls/v2?id=29a81209-df6f-41fd-a528-2ae6b91f719c&language=en-us&market=US"
+     private const val PRODUCTS_URL = "https://displaycatalog.mp.microsoft.com/v7.0/products"
+     private const val PREFS = "opennow_xcloud"
+-    private const val KEY_JSON = "catalog_json"
++    private const val KEY_JSON = "catalog_json_v2"
+     private const val KEY_TIME = "catalog_time"
+     private const val TTL_MS = 12L * 60L * 60L * 1000L
+     private const val BATCH = 60
+@@ -94,7 +134,7 @@ internal object XcloudCatalog {
+             val id = product.optString("ProductId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+             val props = product.optJSONArray("LocalizedProperties")?.optJSONObject(0) ?: return@mapNotNull null
+             val title = props.optString("ProductTitle").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+-            XcloudGame(id, title, cover(props.optJSONArray("Images")))
++            xcloudGameFromProduct(id, title, product, cover(props.optJSONArray("Images")))
+         }
+     }
+ 
+@@ -117,14 +157,18 @@ internal object XcloudCatalog {
+     }
+ 
+     private fun encode(games: List<XcloudGame>): String = JSONArray().also { array ->
+-        games.forEach { array.put(JSONObject().put("id", it.id).put("title", it.title).put("cover", it.coverUrl ?: "")) }
++        games.forEach { array.put(JSONObject().put("id", it.id).put("title", it.title).put("cover", it.coverUrl ?: "")
++            .put("description", it.description ?: "").put("publisher", it.publisher ?: "")
++            .put("hero", it.heroUrl ?: "").put("genre", it.genre ?: "")) }
+     }.toString()
+ 
+     private fun decode(raw: String): List<XcloudGame> = JSONArray(raw).let { array ->
+         (0 until array.length()).mapNotNull { index ->
+             val item = array.optJSONObject(index) ?: return@mapNotNull null
+             val id = item.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+-            XcloudGame(id, item.optString("title"), item.optString("cover").takeIf { it.isNotBlank() })
++            fun value(key: String) = item.optString(key).takeIf { it.isNotBlank() }
++            XcloudGame(id, item.optString("title"), value("cover"), value("description"), value("publisher"),
++                value("hero"), value("genre"))
+         }
+     }
+ }
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudGameDetail.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudGameDetail.kt
+new file mode 100644
+index 00000000..db84a5a5
+--- /dev/null
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudGameDetail.kt
+@@ -0,0 +1,71 @@
++package com.opencloudgaming.opennow
++
++import android.os.Build
++import android.view.WindowInsets
++import android.view.WindowInsetsController
++import android.view.WindowManager
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.focus.FocusRequester
++import androidx.compose.ui.input.key.Key
++import androidx.compose.ui.input.key.KeyEventType
++import androidx.compose.ui.input.key.key
++import androidx.compose.ui.input.key.onPreviewKeyEvent
++import androidx.compose.ui.input.key.type
++import androidx.compose.ui.platform.LocalView
++import androidx.compose.ui.window.Dialog
++import androidx.compose.ui.window.DialogProperties
++import androidx.compose.ui.window.DialogWindowProvider
++
++@Composable
++internal fun XcloudGameDetail(game: GameInfo, onDismiss: () -> Unit, onPlay: () -> Unit) {
++    Dialog(
++        onDismissRequest = onDismiss,
++        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false,
++            decorFitsSystemWindows = false),
++    ) {
++        val view = LocalView.current
++        SideEffect {
++            val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
++            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
++            if (Build.VERSION.SDK_INT >= 30) {
++                window.insetsController?.let {
++                    it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++                    it.hide(WindowInsets.Type.systemBars())
++                }
++            }
++        }
++        val playRequester = remember { FocusRequester() }
++        LaunchedEffect(game.id) { requestFocusWithRetry(playRequester) }
++        SpaceUiTheme {
++            Box(Modifier.fillMaxSize().spaceFullBleedViewport().onPreviewKeyEvent { event ->
++                if (event.key != Key.ButtonB && event.key != Key.Escape) false
++                else {
++                    if (event.type == KeyEventType.KeyUp) onDismiss()
++                    true
++                }
++            }) {
++                SpaceGameHubWide(
++                    game = game,
++                    favorite = false,
++                    defaultVariantId = null,
++                    screenshots = emptyList(),
++                    playRequester = playRequester,
++                    launch = { onPlay() },
++                    onFavorite = {},
++                    connectedTvName = null,
++                    onAddToLibrary = null,
++                    removeLabel = null,
++                    removeEnabled = false,
++                    onRemove = null,
++                    hasRemoveConfirmation = false,
++                    onRequestRemove = {},
++                    onDismiss = onDismiss,
++                    catalogOnly = true,
++                )
++            }
++        }
++    }
++}
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOwned.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOwned.kt
+index 92ec3386..8cdf8057 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOwned.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudOwned.kt
+@@ -197,7 +197,7 @@ internal object XcloudOwnedGames {
+             val id = product.optString("ProductId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+             val props = product.optJSONArray("LocalizedProperties")?.optJSONObject(0) ?: return@mapNotNull null
+             val title = props.optString("ProductTitle").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+-            XcloudGame(id, title, cover(props.optJSONArray("Images")))
++            xcloudGameFromProduct(id, title, product, cover(props.optJSONArray("Images")))
+         }
+     }
+ 
