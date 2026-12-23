@@ -1,0 +1,12 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLoginIp.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLoginIp.kt
+index ded55402..8e24fc84 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLoginIp.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudLoginIp.kt
+@@ -11,6 +11,7 @@ internal object XcloudLoginIp {
+         "143.244.47.65" to "US (East)",
+         "203.41.44.20" to "Australia",
+         "138.199.21.239" to "Japan",
++        "133.130.100.1" to "Japan (build lama)",
+         "168.126.63.1" to "Korea",
+         "194.25.0.68" to "Europe",
+         "200.221.11.101" to "Brazil",
