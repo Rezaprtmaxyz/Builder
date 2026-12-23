@@ -1,0 +1,31 @@
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/SettingsComponents.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/SettingsComponents.kt
+index 824665e..1f96093 100644
+--- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/SettingsComponents.kt
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/settings/SettingsComponents.kt
+@@ -87,11 +87,7 @@ private fun SettingsCard(
+     Surface(
+         modifier = modifier.fillMaxWidth(),
+         color = tokens.colors.surface,
+-        shape = tokens.shapes.card,
+-        border = BorderStroke(
+-            tokens.borders.hairline,
+-            tokens.colors.borderSubtle,
+-        ),
++        shape = RoundedCornerShape(8.dp),
+     ) {
+         Column(content = content)
+     }
+@@ -171,11 +167,9 @@ internal fun Modifier.settingsCardSegment(
+ 
+ @Composable
+ internal fun SettingsGroupDivider(isTablet: Boolean) {
+-    val tokens = MaterialTheme.nuvio
+     HorizontalDivider(
+-        modifier = Modifier.padding(start = if (isTablet) NuvioTokens.Space.s80 - NuvioTokens.Space.s2 else NuvioTokens.Space.s64 + NuvioTokens.Space.s2),
+-        thickness = tokens.borders.hairline,
+-        color = tokens.colors.borderSubtle,
++        thickness = 6.dp,
++        color = MaterialTheme.colorScheme.background,
+     )
+ }
+ 

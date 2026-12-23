@@ -1,0 +1,13 @@
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/library/LibraryScreen.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/library/LibraryScreen.kt
+index 50da8fe..a4eb1d9 100644
+--- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/library/LibraryScreen.kt
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/library/LibraryScreen.kt
+@@ -168,7 +168,7 @@ fun LibraryScreen(
+     var selectedCloudItemKey by rememberSaveable { mutableStateOf<String?>(null) }
+     var libraryGenre by rememberSaveable { mutableStateOf<String?>(null) }
+     var libraryYear by rememberSaveable { mutableStateOf<String?>(null) }
+-    var libraryWatchedFilterName by rememberSaveable { mutableStateOf(LibraryWatchedFilter.ALL.name) }
++    var libraryWatchedFilterName by rememberSaveable { mutableStateOf(LibraryWatchedFilter.WATCHED.name) }
+     val libraryWatchedFilter = remember(libraryWatchedFilterName) {
+         runCatching { LibraryWatchedFilter.valueOf(libraryWatchedFilterName) }.getOrDefault(LibraryWatchedFilter.ALL)
+     }
