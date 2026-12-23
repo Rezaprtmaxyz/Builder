@@ -1,0 +1,279 @@
+diff --git a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+index 9d66ddd5..d4116da3 100644
+--- a/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
++++ b/android/app/src/main/java/com/opencloudgaming/opennow/XcloudAuth.kt
+@@ -3,6 +3,7 @@ package com.opencloudgaming.opennow
+ import android.annotation.SuppressLint
+ import android.app.Activity
+ import android.content.ActivityNotFoundException
++import android.content.ClipData
+ import android.content.ClipboardManager
+ import android.content.Context
+ import android.content.Intent
+@@ -28,11 +29,10 @@ import androidx.compose.foundation.layout.padding
+ import androidx.compose.material3.Button
+ import androidx.compose.material3.CircularProgressIndicator
+ import androidx.compose.material3.MaterialTheme
+-import androidx.compose.material3.OutlinedTextField
+-import androidx.compose.material3.OutlinedTextFieldDefaults
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.DisposableEffect
++import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+@@ -58,6 +58,7 @@ import java.util.concurrent.TimeUnit
+ import java.util.concurrent.atomic.AtomicBoolean
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+ import okhttp3.FormBody
+@@ -75,12 +76,22 @@ internal class XcloudAuthException(
+     val step: String,
+     val httpCode: Int? = null,
+     cause: Throwable? = null,
+-) : IOException(message, cause)
++) : IOException(message, cause) {
++    var oauthError: String? = null
++}
+ 
+ /** Token OAuth2 dari login.live.com (implicit grant). */
+ internal data class XcloudLiveToken(val accessToken: String, val expiresAtMs: Long, val refreshToken: String?)
+ 
+ /** Isi redirect desktop.srf: kode otorisasi yang masih harus ditukar, atau token langsung. Salah satunya terisi. */
++internal class XcloudDeviceCode(
++    val userCode: String,
++    val deviceCode: String,
++    val verificationUri: String,
++    val intervalSeconds: Long,
++    val expiresAtMs: Long,
++)
++
+ internal class XcloudRedirect(val token: XcloudLiveToken?, val code: String?)
+ 
+ internal enum class XcloudAuthStatus { SIGNED_OUT, LIVE_ONLY, GS_EXPIRED, READY }
+@@ -152,6 +163,7 @@ internal object XcloudAuth {
+ 
+     private const val AUTHORIZE_URL = "https://login.live.com/oauth20_authorize.srf"
+     private const val TOKEN_URL = "https://login.live.com/oauth20_token.srf"
++    private const val DEVICE_CODE_URL = "https://login.live.com/oauth20_connect.srf"
+     private const val USER_AUTH_URL = "https://user.auth.xboxlive.com/user/authenticate"
+     private const val XSTS_URL = "https://xsts.auth.xboxlive.com/xsts/authorize"
+     private const val GSSV_RELYING_PARTY = "http://gssv.xboxlive.com/"
+@@ -275,6 +287,55 @@ internal object XcloudAuth {
+         "oauth-token",
+     )
+ 
++    /** Device code flow: minta kode yang disetujui pengguna di browser. */
++    suspend fun requestDeviceCode(): XcloudDeviceCode = withContext(Dispatchers.IO) {
++        val json = postLiveForm(
++            mapOf("client_id" to CLIENT_ID, "scope" to SCOPE, "response_type" to "device_code"),
++            "device-code",
++            DEVICE_CODE_URL,
++        )
++        val userCode = json.stringOrNull("user_code")
++        val deviceCode = json.stringOrNull("device_code")
++        val verificationUri = json.stringOrNull("verification_uri")
++        if (userCode == null || deviceCode == null || verificationUri == null) {
++            throw XcloudAuthException("[device-code] respons tidak lengkap", "device-code", 200)
++        }
++        XcloudDeviceCode(
++            userCode,
++            deviceCode,
++            verificationUri,
++            json.optLong("interval", 5L).coerceAtLeast(1L),
++            System.currentTimeMillis() + json.optLong("expires_in", 900L) * 1000L,
++        )
++    }
++
++    /** Tunggu sampai kode disetujui, lalu kembalikan token live. */
++    suspend fun awaitDeviceToken(code: XcloudDeviceCode): XcloudLiveToken = withContext(Dispatchers.IO) {
++        var waitSeconds = code.intervalSeconds
++        while (System.currentTimeMillis() < code.expiresAtMs) {
++            delay(waitSeconds * 1000L)
++            try {
++                return@withContext requestLiveToken(
++                    mapOf(
++                        "client_id" to CLIENT_ID,
++                        "device_code" to code.deviceCode,
++                        "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
++                    ),
++                    "device-token",
++                )
++            } catch (error: XcloudAuthException) {
++                val reason = error.oauthError
++                when {
++                    reason == "authorization_pending" -> Unit
++                    reason == "slow_down" -> waitSeconds += 5
++                    error.cause is IOException -> Unit
++                    else -> throw error
++                }
++            }
++        }
++        throw XcloudAuthException("Kode sudah kedaluwarsa, minta kode baru", "device-token")
++    }
++
+     private fun refreshLive(refreshToken: String): XcloudLiveToken = requestLiveToken(
+         mapOf(
+             "client_id" to CLIENT_ID,
+@@ -295,9 +356,9 @@ internal object XcloudAuth {
+     }
+ 
+     /** POST form ke oauth20_token.srf; non-2xx atau bukan JSON dilempar sebagai [XcloudAuthException] dengan alasan server. */
+-    private fun postLiveForm(form: Map<String, String>, step: String): JSONObject {
++    private fun postLiveForm(form: Map<String, String>, step: String, url: String = TOKEN_URL): JSONObject {
+         val body = FormBody.Builder().apply { form.forEach { (name, value) -> add(name, value) } }.build()
+-        val request = Request.Builder().url(TOKEN_URL).header("Accept", "application/json").post(body).build()
++        val request = Request.Builder().url(url).header("Accept", "application/json").post(body).build()
+         val (code, text) = try {
+             http.newCall(request).execute().use { response -> response.code to response.body.string() }
+         } catch (error: IOException) {
+@@ -306,7 +367,9 @@ internal object XcloudAuth {
+         val json = runCatching { JSONObject(text) }.getOrNull()
+         if (code !in 200..299 || json == null) {
+             val reason = json?.stringOrNull("error_description") ?: json?.stringOrNull("error") ?: "respons tidak dikenal"
+-            throw XcloudAuthException("[$step] $reason (HTTP $code)", step, code)
++            throw XcloudAuthException("[$step] $reason (HTTP $code)", step, code).also {
++                it.oauthError = json?.stringOrNull("error")
++            }
+         }
+         return json
+     }
+@@ -827,7 +890,8 @@ private fun XcloudLoginScreen(onDone: (Boolean) -> Unit) {
+     val state = rememberSaveable { UUID.randomUUID().toString() }
+     val handled = remember { AtomicBoolean(false) }
+     var browserMode by rememberSaveable { mutableStateOf(false) }
+-    var pasted by rememberSaveable { mutableStateOf("") }
++    var attempt by remember { mutableStateOf(0) }
++    var deviceCode by remember { mutableStateOf<XcloudDeviceCode?>(null) }
+     var status by remember { mutableStateOf<String?>(null) }
+     var failed by remember { mutableStateOf(false) }
+ 
+@@ -850,22 +914,32 @@ private fun XcloudLoginScreen(onDone: (Boolean) -> Unit) {
+         }
+     }
+ 
+-    val submitPasted: () -> Unit = {
+-        val text = pasted.trim()
+-        if (XcloudAuth.isLiveRedirect(text)) {
+-            onRedirect(text)
+-        } else {
++    val openBrowser: (String) -> Unit = { url ->
++        try {
++            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
++        } catch (error: ActivityNotFoundException) {
+             failed = true
+-            status = "Alamat tidak valid. Salin alamat lengkap halaman kosong yang muncul setelah login, diawali ${XcloudAuth.REDIRECT_URI}"
++            status = "Tidak ada browser yang bisa dibuka di perangkat ini"
+         }
+     }
+ 
+-    val openBrowser: () -> Unit = {
++    LaunchedEffect(browserMode, attempt) {
++        deviceCode = null
++        if (!browserMode) return@LaunchedEffect
+         try {
+-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(XcloudAuth.authorizeUrl(state))))
+-        } catch (error: ActivityNotFoundException) {
++            val code = XcloudAuth.requestDeviceCode()
++            deviceCode = code
++            val live = XcloudAuth.awaitDeviceToken(code)
++            if (handled.compareAndSet(false, true)) {
++                status = "Menukar token Xbox, tunggu sebentar"
++                XcloudAuth.completeSignIn(context, XcloudRedirect(live, null))
++                onDone(true)
++            }
++        } catch (error: CancellationException) {
++            throw error
++        } catch (error: Exception) {
+             failed = true
+-            status = "Tidak ada browser yang bisa dibuka di perangkat ini"
++            status = error.message ?: "Login xCloud gagal"
+         }
+     }
+ 
+@@ -904,7 +978,7 @@ private fun XcloudLoginScreen(onDone: (Boolean) -> Unit) {
+             Column(Modifier.fillMaxSize()) {
+                 AndroidView(factory = { webView }, modifier = Modifier.weight(1f).fillMaxWidth())
+                 Button(
+-                    onClick = { browserMode = true; openBrowser() },
++                    onClick = { browserMode = true },
+                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                 ) { Text("Login lewat browser HP") }
+             }
+@@ -914,39 +988,31 @@ private fun XcloudLoginScreen(onDone: (Boolean) -> Unit) {
+                 verticalArrangement = Arrangement.Center,
+             ) {
+                 Text("Login lewat browser HP", color = Color.White, style = MaterialTheme.typography.titleLarge)
+-                Text(
+-                    "1. Login Microsoft di browser yang terbuka.\n" +
+-                        "2. Setelah login, browser menampilkan halaman kosong.\n" +
+-                        "3. Salin alamat (URL) halaman itu dari address bar, lalu tempel di bawah.",
+-                    color = Color.White,
+-                    modifier = Modifier.padding(top = 12.dp),
+-                )
+-                OutlinedTextField(
+-                    value = pasted,
+-                    onValueChange = { pasted = it },
+-                    label = { Text("Alamat hasil login") },
+-                    colors = OutlinedTextFieldDefaults.colors(
+-                        focusedTextColor = Color.White,
+-                        unfocusedTextColor = Color.White,
+-                        focusedLabelColor = Color.White,
+-                        unfocusedLabelColor = Color.White,
+-                        focusedBorderColor = Color.White,
+-                        unfocusedBorderColor = Color.Gray,
+-                    ),
+-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+-                )
+-                Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+-                    Button(onClick = {
+-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+-                        pasted = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+-                            ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+-                    }) { Text("Tempel") }
+-                    Button(onClick = submitPasted, enabled = pasted.isNotBlank()) { Text("Masuk") }
+-                }
+-                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+-                    Button(onClick = openBrowser) { Text("Buka browser lagi") }
+-                    Button(onClick = { browserMode = false }) { Text("Kembali") }
++                val code = deviceCode
++                if (code == null) {
++                    Text("Meminta kode...", color = Color.White, modifier = Modifier.padding(top = 12.dp))
++                } else {
++                    Text(
++                        "Salin kode ini, buka browser, lalu masukkan kodenya. App akan masuk sendiri.",
++                        color = Color.White,
++                        modifier = Modifier.padding(top = 12.dp),
++                    )
++                    Text(
++                        code.userCode,
++                        color = Color.White,
++                        style = MaterialTheme.typography.headlineMedium,
++                        modifier = Modifier.padding(top = 16.dp),
++                    )
++                    Button(
++                        onClick = {
++                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
++                            clipboard.setPrimaryClip(ClipData.newPlainText("Kode Xbox", code.userCode))
++                            openBrowser(code.verificationUri)
++                        },
++                        modifier = Modifier.padding(top = 16.dp),
++                    ) { Text("Salin kode & buka browser") }
+                 }
++                Button(onClick = { browserMode = false }, modifier = Modifier.padding(top = 8.dp)) { Text("Kembali") }
+             }
+         }
+         val message = status
+@@ -964,7 +1030,7 @@ private fun XcloudLoginScreen(onDone: (Boolean) -> Unit) {
+                             handled.set(false)
+                             failed = false
+                             status = null
+-                            if (!browserMode) webView.loadUrl(XcloudAuth.authorizeUrl(state))
++                            if (browserMode) attempt++ else webView.loadUrl(XcloudAuth.authorizeUrl(state))
+                         }) { Text("Coba lagi") }
+                         Button(onClick = { onDone(false) }) { Text("Tutup") }
+                     }
