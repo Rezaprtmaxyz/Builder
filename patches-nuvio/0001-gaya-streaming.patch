@@ -1,0 +1,26 @@
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/core/ui/PosterCardStyleRepository.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/core/ui/PosterCardStyleRepository.kt
+index 02e14d7..8cb8747 100644
+--- a/composeApp/src/commonMain/kotlin/com/nuvio/app/core/ui/PosterCardStyleRepository.kt
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/core/ui/PosterCardStyleRepository.kt
+@@ -10,7 +10,7 @@ import kotlinx.serialization.json.Json
+ 
+ internal const val DefaultPosterCardWidthDp = 126
+ internal const val DefaultPosterCardHeightDp = 189
+-internal const val DefaultPosterCardCornerRadiusDp = 12
++internal const val DefaultPosterCardCornerRadiusDp = 4
+ 
+ @Serializable
+ private data class StoredPosterCardStylePreferences(
+diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/membership/ThemeAccess.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/membership/ThemeAccess.kt
+index 48b0c28..ccd9f07 100644
+--- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/membership/ThemeAccess.kt
++++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/membership/ThemeAccess.kt
+@@ -32,7 +32,7 @@ fun resolveAppTheme(
+             .filterValues(entitlements::includes)
+             .keys
+             .firstOrNull()
+-            ?: AppTheme.WHITE
++            ?: AppTheme.CRIMSON
+     }
+     return selectedTheme.takeIf { it in availableAppThemes(entitlements) } ?: AppTheme.WHITE
+ }
