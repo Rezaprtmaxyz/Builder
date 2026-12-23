@@ -1,0 +1,70 @@
+name: Build Nuvio Android
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch NuvioMobile
+        required: true
+        default: cmp-rewrite
+      tag:
+        description: Release Tag
+        required: true
+        default: nuvio-v1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Builder
+        uses: actions/checkout@v4
+
+      - name: Clone NuvioMobile
+        env:
+          TARGET_BRANCH: ${{ inputs.branch }}
+        run: git clone --branch "$TARGET_BRANCH" https://github.com/NuvioMedia/NuvioMobile.git source
+
+      - name: Apply patches-nuvio
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for patch in "$GITHUB_WORKSPACE"/patches-nuvio/*.patch; do
+            echo "Applying $(basename "$patch")"
+            sed -i 's/\r$//' "$patch"
+            git -C source apply --3way --ignore-whitespace "$patch"
+          done
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          cp debug.keystore "$HOME/.android/debug.keystore"
+
+      - name: Build APK
+        working-directory: source
+        run: |
+          touch local.properties
+          chmod +x gradlew
+          ./gradlew :androidApp:assembleFullDebug -Pnuvio.android.distribution=full -Pnuvio.ios.distribution=appstore --stacktrace
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release create "$TAG" \
+            source/androidApp/build/outputs/apk/full/debug/androidApp-full-debug.apk \
+            --title "Nuvio Custom $TAG" \
+            --notes "Build dari patches-nuvio/"
