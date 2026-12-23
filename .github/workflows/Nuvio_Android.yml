@@ -55,9 +55,15 @@ jobs:
       - name: Build APK
         working-directory: source
         run: |
-          touch local.properties
+          cat > local.properties <<EOF
+          NUVIO_RELEASE_STORE_FILE=$HOME/.android/debug.keystore
+          NUVIO_RELEASE_STORE_PASSWORD=android
+          NUVIO_RELEASE_KEY_ALIAS=androiddebugkey
+          NUVIO_RELEASE_KEY_PASSWORD=android
+          EOF
+          sed -i 's/applicationId = "com.nuvio.app"/applicationId = "com.nuvio.custom"/' androidApp/build.gradle.kts
           chmod +x gradlew
-          ./gradlew :androidApp:assembleFullDebug -Pnuvio.android.distribution=full -Pnuvio.ios.distribution=appstore --stacktrace
+          ./gradlew :androidApp:assembleFullRelease -Pnuvio.android.distribution=full -Pnuvio.ios.distribution=appstore -Dorg.gradle.jvmargs=-Xmx6g --stacktrace
 
       - name: Publish Release
         env:
@@ -65,6 +71,6 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           gh release create "$TAG" \
-            source/androidApp/build/outputs/apk/full/debug/androidApp-full-debug.apk \
+            source/androidApp/build/outputs/apk/full/release/*arm64-v8a*.apk \
             --title "Nuvio Custom $TAG" \
             --notes "Build dari patches-nuvio/"
