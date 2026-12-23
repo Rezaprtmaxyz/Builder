@@ -1,5 +1,5 @@
 diff --git a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/home/HomeScreen.kt b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/home/HomeScreen.kt
-index e23cf41..93f0d93 100644
+index e23cf41..10fbabf 100644
 --- a/composeApp/src/commonMain/kotlin/com/nuvio/app/features/home/HomeScreen.kt
 +++ b/composeApp/src/commonMain/kotlin/com/nuvio/app/features/home/HomeScreen.kt
 @@ -1,5 +1,9 @@
@@ -12,10 +12,11 @@ index e23cf41..93f0d93 100644
  import androidx.compose.animation.Crossfade
  import androidx.compose.animation.core.tween
  import androidx.compose.foundation.MutatePriority
-@@ -1114,6 +1118,15 @@ fun HomeScreen(
+@@ -1114,6 +1118,16 @@ fun HomeScreen(
              if (showHeroSlot) {
                  item(key = "home_hero", contentType = "hero") {
                      val homeHeroState = rememberHomeHeroState(homeUiState.heroItems)
++                    val heroViewportHeight = maxHeight
 +                    androidx.compose.foundation.layout.Column {
 +                    androidx.compose.foundation.Image(
 +                        painter = org.jetbrains.compose.resources.painterResource(Res.drawable.app_logo_wordmark),
@@ -28,7 +29,30 @@ index e23cf41..93f0d93 100644
                      Crossfade(
                          targetState = showHeroSkeleton,
                          modifier = Modifier.nuvioHorizontalScrollBleed(LocalVerticalBarPadding.current),
-@@ -1147,6 +1160,7 @@ fun HomeScreen(
+@@ -1123,14 +1137,14 @@ fun HomeScreen(
+                         when {
+                             isLoading -> HomeSkeletonHero(
+                                 modifier = Modifier,
+-                                viewportHeight = maxHeight,
++                                viewportHeight = heroViewportHeight,
+                                 mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
+                             )
+ 
+                             homeUiState.heroItems.isNotEmpty() -> HomeHeroSection(
+                                 items = homeHeroState.items,
+                                 modifier = Modifier,
+-                                viewportHeight = maxHeight,
++                                viewportHeight = heroViewportHeight,
+                                 mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
+                                 listState = homeListState,
+                                 stretchPx = { heroStretchState.stretchPx },
+@@ -1142,11 +1156,12 @@ fun HomeScreen(
+ 
+                             else -> HomeHeroReservedSpace(
+                                 modifier = Modifier,
+-                                viewportHeight = maxHeight,
++                                viewportHeight = heroViewportHeight,
+                                 mobileBelowSectionHeightHint = mobileHeroBelowSectionHeightHint,
                              )
                          }
                      }
