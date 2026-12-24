@@ -1,0 +1,213 @@
+diff --git a/android/app/src/main/java/org/p4pc/game/PadOverlay.java b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
+index 8ac229a..1c85745 100644
+--- a/android/app/src/main/java/org/p4pc/game/PadOverlay.java
++++ b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
+@@ -615,6 +615,21 @@ final class PadOverlay extends View {
+ 
+     @Override
+     public boolean onTouchEvent(MotionEvent e) {
++        if (!editing) {
++            final int a = e.getActionMasked();
++            if (a == MotionEvent.ACTION_DOWN && Math.hypot(e.getX() - getWidth() / 2f, e.getY() - u) < u) {
++                releaseAll();
++                touchMode = !touchMode;
++                swallow = true;
++                invalidate();
++                return true;
++            }
++            if (swallow) {
++                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) swallow = false;
++                return true;
++            }
++            return touchMode ? gesture(e) : play(e);
++        }
+         final int action = e.getActionMasked();
+         final int index = e.getActionIndex();
+         if (editing) {
+@@ -676,15 +691,171 @@ final class PadOverlay extends View {
+         return mask != 0 || claimed || stickId >= 0 || pointerUp;
+     }
+ 
++    /** Menu/dialog: controls hidden; swipe = arrows, tap = confirm, two fingers = back. */
++    private boolean touchMode = true, swallow, twoFingers, cancelled;
++    private float startX, startY;
++
++    private boolean gesture(MotionEvent e) {
++        switch (e.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++                startX = e.getX(); startY = e.getY(); twoFingers = false; cancelled = false; break;
++            case MotionEvent.ACTION_POINTER_DOWN: twoFingers = true; break;
++            case MotionEvent.ACTION_CANCEL: cancelled = true; break;
++            case MotionEvent.ACTION_UP: {
++                // a long two-finger hold is the settings chord, not "back"
++                if (cancelled || (twoFingers && e.getEventTime() - e.getDownTime() >= CHORD_MS)) break;
++                final float dx = e.getX() - startX, dy = e.getY() - startY;
++                if (twoFingers) tapKey(KEYS[CIRCLE]);
++                else if (Math.hypot(dx, dy) < u) tapKey(KEYS[CROSS]);
++                else if (Math.abs(dx) > Math.abs(dy)) tapKey(KEYS[dx > 0 ? RIGHT : LEFT]);
++                else tapKey(KEYS[dy > 0 ? DOWN : UP]);
++                break;
++            }
++            default: break;
++        }
++        return true;
++    }
++
++    private void tapKey(final int key) {
++        SDLActivity.onNativeKeyDown(key);
++        postDelayed(() -> SDLActivity.onNativeKeyUp(key), 80);
++    }
++
++    private void releaseAll() {
++        releaseStick();
++        for (int i = 0; i < COUNT; i++) {
++            if (down[i]) SDLActivity.onNativeKeyUp(KEYS[i]);
++            down[i] = false;
++        }
++    }
++
++    // gameplay layout, in units of a 720px-high screen: anchor, x from anchor, y, radius, icon
++    private static final float[][] PLAY = {{1f,180f,548f,80f,0f},{1f,459f,288f,44f,1f},{1f,312f,403f,53f,2f},{1f,509f,475f,48f,3f},{1f,370f,604f,62f,4f},{1f,90f,360f,58f,5f},{1f,250f,230f,38f,6f},{2f,0f,669f,36f,7f}};
++    private static final int[] PLAY_KEY = {CROSS,TRIANGLE,CIRCLE,SQUARE,L1,R1,START,MENU};
++    private static final String[] PLAY_NAME = {"AKSI","MENU","RESET","TIM","KAM ◀","KAM ▶","START",""};
++    // shape: {0, width, x,y...} line; {1, x,y...} filled polygon; {2, x, y, r} circle. Units of the button radius * ICON_SCALE.
++    private static final float[][][] ICON = {
++        {{1f,0.62f,-0.68f,0.56f,-0.38f,-0.14f,0.34f,-0.32f,0.16f,0.32f,-0.62f},{0f,0.14f,-0.48f,0.08f,-0.06f,0.5f},{0f,0.17f,-0.3f,0.32f,-0.56f,0.58f},{1f,0.12f,0.22f,0.7f,0.02f,0.4f,0.3f,0.62f,0.34f,0.02f,0.66f,0.22f,0.38f}},
++        {{0f,0.12f,-0.6f,-0.34f,0.6f,-0.34f,0.6f,0.48f,-0.6f,0.48f,-0.6f,-0.34f},{0f,0.1f,-0.32f,-0.68f,0f,-0.36f,0.32f,-0.68f},{1f,-0.4f,-0.14f,0.24f,-0.14f,0.24f,0.28f,-0.4f,0.28f},{2f,0.42f,-0.08f,0.07f},{2f,0.42f,0.18f,0.07f},{0f,0.1f,-0.36f,0.66f,-0.24f,0.5f},{0f,0.1f,0.36f,0.66f,0.24f,0.5f}},
++        {{0f,0.16f,0.35f,-0.42f,0.48f,-0.27f,0.54f,-0.1f,0.54f,0.1f,0.48f,0.27f,0.35f,0.42f,0.19f,0.52f,0f,0.55f,-0.19f,0.52f,-0.35f,0.42f,-0.48f,0.27f,-0.54f,0.1f,-0.54f,-0.1f,-0.48f,-0.28f,-0.35f,-0.42f},{1f,0.62f,-0.62f,0.62f,-0.12f,0.14f,-0.3f}},
++        {{2f,0f,-0.42f,0.21f},{2f,-0.48f,-0.22f,0.15f},{2f,0.48f,-0.22f,0.15f},{1f,-0.3f,0.56f,-0.22f,0f,0f,-0.12f,0.22f,0f,0.3f,0.56f},{1f,-0.72f,0.48f,-0.66f,0.08f,-0.46f,-0.01f,-0.3f,0.08f,-0.38f,0.48f},{1f,0.72f,0.48f,0.66f,0.08f,0.46f,-0.01f,0.3f,0.08f,0.38f,0.48f}},
++        {{0f,0.15f,0.52f,-0.19f,0.46f,-0.3f,0.37f,-0.4f,0.27f,-0.48f,0.15f,-0.53f,0.02f,-0.55f,-0.11f,-0.54f,-0.23f,-0.5f,-0.34f,-0.43f,-0.43f,-0.34f,-0.5f,-0.23f,-0.54f,-0.1f,-0.55f,0.03f,-0.53f,0.16f,-0.48f,0.28f},{1f,-0.72f,0.02f,-0.24f,0.12f,-0.6f,0.52f}},
++        {{0f,0.15f,-0.52f,-0.19f,-0.46f,-0.3f,-0.37f,-0.4f,-0.27f,-0.48f,-0.15f,-0.53f,-0.02f,-0.55f,0.11f,-0.54f,0.23f,-0.5f,0.34f,-0.43f,0.43f,-0.34f,0.5f,-0.23f,0.54f,-0.1f,0.55f,0.03f,0.53f,0.16f,0.48f,0.28f},{1f,0.72f,0.02f,0.24f,0.12f,0.6f,0.52f}},
++        {{1f,-0.34f,-0.55f,0.56f,0f,-0.34f,0.55f}},
++        {{0f,0.18f,-0.48f,-0.34f,0.48f,-0.34f},{0f,0.18f,-0.48f,0f,0.48f,0f},{0f,0.18f,-0.48f,0.34f,0.48f,0.34f}}};
++    private static final float ICON_SCALE = .68f;
++    private static final int YELLOW = 0xFFFFE52E, ORANGE = 0xFFFF9A1F, INK = 0xFF141414;
++    private final Path shape = new Path();
++
++    private float px(float[] b) {
++        final float k = getHeight() / 720f;
++        return b[0] == 0 ? b[1] * k : b[0] == 1 ? getWidth() - b[1] * k : getWidth() / 2f + b[1] * k;
++    }
++
++    private boolean play(MotionEvent e) {
++        final int a = e.getActionMasked(), index = e.getActionIndex();
++        final float k = getHeight() / 720f, sx = 229f * k, sy = 518f * k, sr = 98f * k;
++        final int lifted = a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP ? index : -1;
++        if ((a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) && stickId < 0
++                && Math.hypot(e.getX(index) - sx, e.getY(index) - sy) < sr * 1.3f) stickId = e.getPointerId(index);
++        if (stickId >= 0) {
++            final int s = e.findPointerIndex(stickId);
++            if (a == MotionEvent.ACTION_CANCEL || s < 0 || s == lifted) { releaseStick(); stickKnobX = stickKnobY = 0; }
++            else {
++                float dx = (e.getX(s) - sx) / sr, dy = (e.getY(s) - sy) / sr;
++                final float d = (float) Math.hypot(dx, dy);
++                if (d > 1) { dx /= d; dy /= d; }
++                stickKnobX = dx * sr * .6f; stickKnobY = dy * sr * .6f;
++                sendStick(dx, dy);
++            }
++        }
++        for (int b = 0; b < PLAY.length; b++) {
++            boolean on = false;
++            for (int i = 0; i < e.getPointerCount() && a != MotionEvent.ACTION_CANCEL; i++)
++                if (i != lifted && e.getPointerId(i) != stickId
++                        && Math.hypot(e.getX(i) - px(PLAY[b]), e.getY(i) - PLAY[b][2] * k) < PLAY[b][3] * k) on = true;
++            final int key = PLAY_KEY[b];
++            if (on != down[key]) {
++                down[key] = on;
++                if (on) SDLActivity.onNativeKeyDown(KEYS[key]); else SDLActivity.onNativeKeyUp(KEYS[key]);
++            }
++        }
++        invalidate();
++        return true;
++    }
++
++    /** A TV-show style button: black rim, yellow face, two rings like a tuning screen; orange while held. */
++    private void disc(Canvas c, float x, float y, float r, boolean on) {
++        fill.setColor(INK);
++        c.drawCircle(x, y, r, fill);
++        fill.setColor(on ? ORANGE : YELLOW);
++        c.drawCircle(x, y, r * .9f, fill);
++        line.setColor(INK); line.setStrokeWidth(r * .035f);
++        c.drawCircle(x, y, r * .8f, line);
++        line.setColor(0x44141414);
++        c.drawCircle(x, y, r * .7f, line);
++    }
++
++    private void icon(Canvas c, float[][] parts, float x, float y, float k) {
++        fill.setColor(INK);
++        line.setColor(INK);
++        line.setStrokeCap(Paint.Cap.ROUND);
++        line.setStrokeJoin(Paint.Join.ROUND);
++        for (float[] p : parts) {
++            if (p[0] == 2) { c.drawCircle(x + p[1] * k, y + p[2] * k, p[3] * k, fill); continue; }
++            final int from = p[0] == 0 ? 2 : 1;
++            shape.rewind();
++            shape.moveTo(x + p[from] * k, y + p[from + 1] * k);
++            for (int i = from + 2; i + 1 < p.length; i += 2) shape.lineTo(x + p[i] * k, y + p[i + 1] * k);
++            if (p[0] == 1) { shape.close(); c.drawPath(shape, fill); }
++            else { line.setStrokeWidth(p[1] * k); c.drawPath(shape, line); }
++        }
++        line.setStrokeCap(Paint.Cap.BUTT);
++        line.setStrokeJoin(Paint.Join.MITER);
++    }
++
++    private void drawPlay(Canvas c) {
++        final float k = getHeight() / 720f, width = line.getStrokeWidth(), size = text.getTextSize();
++        final boolean held = stickId >= 0;
++        final float sx = 229f * k, sy = 518f * k;
++        fill.setColor(0x99141414);
++        c.drawCircle(sx, sy, 98f * k, fill);
++        line.setColor(YELLOW); line.setStrokeWidth(6f * k);
++        c.drawCircle(sx, sy, 98f * k, line);
++        line.setStrokeWidth(2f * k);
++        c.drawCircle(sx, sy, 76f * k, line);
++        disc(c, sx + (held ? stickKnobX : 0), sy + (held ? stickKnobY : 0), 45f * k, held);
++        for (int b = 0; b < PLAY.length; b++) {
++            final boolean on = down[PLAY_KEY[b]];
++            final float x = px(PLAY[b]), y = PLAY[b][2] * k, r = PLAY[b][3] * k * (on ? .93f : 1f);
++            final boolean named = !PLAY_NAME[b].isEmpty();
++            disc(c, x, y, r, on);
++            icon(c, ICON[(int) PLAY[b][4]], x, named ? y - r * .14f : y, r * (named ? ICON_SCALE * .85f : ICON_SCALE));
++            if (named) {
++                final float w = r * .68f, t = y + r * .42f, h = r * .34f, slant = r * .08f;
++                shape.rewind();
++                shape.moveTo(x - w + slant, t); shape.lineTo(x + w + slant, t);
++                shape.lineTo(x + w - slant, t + h); shape.lineTo(x - w - slant, t + h); shape.close();
++                fill.setColor(INK);
++                c.drawPath(shape, fill);
++                text.setColor(YELLOW); text.setTextSize(r * .24f);
++                c.drawText(PLAY_NAME[b], x, t + h * .76f, text);
++            }
++        }
++        line.setStrokeWidth(width);
++        line.setColor(YELLOW);
++        text.setTextSize(size);
++    }
++
+     private void button(Canvas c, float cx, float cy, float r, boolean on) {
+-        fill.setColor(on ? 0x99FFFFFF : 0x33000000);
++        fill.setColor(on ? 0xCCFFE52E : 0x99141414);
+         c.drawCircle(cx, cy, r, fill);
+         c.drawCircle(cx, cy, r, line);
+     }
+ 
+     /** A labelled pill; the label goes dark while it is held so it stays readable on the lit fill. */
+     private void pill(Canvas c, RectF r, String label, boolean on, float unit) {
+-        fill.setColor(on ? 0x99FFFFFF : 0x33000000);
++        fill.setColor(on ? 0xCCFFE52E : 0x99141414);
+         c.drawRoundRect(r, 0.4f * unit, 0.4f * unit, fill);
+         c.drawRoundRect(r, 0.4f * unit, 0.4f * unit, line);
+         text.setColor(on ? 0xFF000000 : 0xE6FFFFFF);
+@@ -715,6 +886,12 @@ final class PadOverlay extends View {
+     protected void onDraw(Canvas c) {
+         shownStick = stickId; shownMode = custom.stickMode;
+         shownBaseX = stickBaseX; shownBaseY = stickBaseY; shownKnobX = stickKnobX; shownKnobY = stickKnobY;
++        line.setColor(YELLOW);
++        if (!editing) {
++            pill(c, new RectF(getWidth() / 2f - u, .5f * u, getWidth() / 2f + u, 1.5f * u), touchMode ? "MAIN" : "SENTUH", false, u);
++            if (!touchMode && drawn(PadCustomization.CROSS)) drawPlay(c);
++            return;
++        }
+         if (showStick()) { beginControl(c, PadCustomization.STICK); drawStick(c); endControl(c); }
+         if (showDpad()) {
+             beginControl(c, PadCustomization.DPAD);
