@@ -81,7 +81,10 @@ jobs:
           KS="../builder/debug.keystore"
           # Kunci harus selalu sama, kalau tidak APK baru tidak bisa menimpa yang lama.
           test -f "$KS"
-          APKSIGNER="$(find /usr/local/lib/android/sdk/build-tools -name apksigner | sort -V | tail -n 1)"
+          # Runner tidak punya Android SDK, jadi apksigner diambil dari paket Ubuntu.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apksigner
+          APKSIGNER=apksigner
           "$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out "$APK_OUT" "$APK_IN"
           "$APKSIGNER" verify --print-certs "$APK_OUT"
           ls -l dist
