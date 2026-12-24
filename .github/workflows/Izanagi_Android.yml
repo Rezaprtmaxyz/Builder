@@ -30,8 +30,10 @@ jobs:
       - name: Apply Indonesian menu patch
         working-directory: izanagi
         run: |
-          git apply ../builder/patches-izanagi/izanagi-menu-indonesia-p4.patch
-          git apply ../builder/patches-izanagi/izanagi-fullscreen.patch
+          for p in ../builder/patches-izanagi/*.patch; do
+            echo "Apply $p"
+            git apply "$p"
+          done
 
       - name: Build Docker Android CI image
         uses: ./izanagi/.github/actions/ci-image
