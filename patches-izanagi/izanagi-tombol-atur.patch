@@ -1,0 +1,241 @@
+diff --git a/android/app/src/main/java/org/p4pc/game/P4Activity.java b/android/app/src/main/java/org/p4pc/game/P4Activity.java
+index beef60a..3699f13 100644
+--- a/android/app/src/main/java/org/p4pc/game/P4Activity.java
++++ b/android/app/src/main/java/org/p4pc/game/P4Activity.java
+@@ -157,6 +157,12 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
+     /** A button press or a stick push from a real controller (not from a fingerprint reader or another device that claims to be a gamepad) means one is in use. */
+     @Override
+     public boolean dispatchKeyEvent(KeyEvent event) {
++        // Back HP (bukan tombol controller) membuka menu kontrol sentuh.
++        if (pad != null && event.getKeyCode() == KeyEvent.KEYCODE_BACK
++                && (event.getSource() & InputDevice.SOURCE_GAMEPAD) != InputDevice.SOURCE_GAMEPAD) {
++            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) pad.showMenu();
++            return true;
++        }
+         if (pad != null && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) noteController(event.getDevice());
+         return super.dispatchKeyEvent(event);
+     }
+diff --git a/android/app/src/main/java/org/p4pc/game/PadOverlay.java b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
+index 1c85745..d6221f2 100644
+--- a/android/app/src/main/java/org/p4pc/game/PadOverlay.java
++++ b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
+@@ -1,5 +1,9 @@
+ package org.p4pc.game;
+ 
++import android.widget.Switch;
++import android.widget.ScrollView;
++import android.content.SharedPreferences;
++import android.app.AlertDialog;
+ import android.content.Context;
+ import android.app.Activity;
+ import android.graphics.Canvas;
+@@ -116,6 +120,7 @@ final class PadOverlay extends View {
+     PadOverlay(Context c, String saved) {
+         super(c);
+         adopt(saved);
++        loadControls();
+         line.setStyle(Paint.Style.STROKE);
+         line.setColor(0xCCFFFFFF);
+         fill.setStyle(Paint.Style.FILL);
+@@ -579,6 +584,9 @@ final class PadOverlay extends View {
+ 
+     private boolean onControl(float x, float y) {
+         if (getVisibility() != View.VISIBLE) return false;
++        if (moving) return true;
++        if (!editing && !controlsOn) return false;
++        if (!editing && !touchMode) return playHit(x, y) >= 0;
+         return hit(x, y) != 0 || (showStick() && !custom.hidden[PadCustomization.STICK] && contains(PadCustomization.STICK, x, y)) ||
+                 (drawn(PadCustomization.TOGGLE) && contains(PadCustomization.TOGGLE, x, y));
+     }
+@@ -616,6 +624,8 @@ final class PadOverlay extends View {
+     @Override
+     public boolean onTouchEvent(MotionEvent e) {
+         if (!editing) {
++            if (moving) return arrange(e);
++            if (!controlsOn) return gesture(e);
+             final int a = e.getActionMasked();
+             if (a == MotionEvent.ACTION_DOWN && Math.hypot(e.getX() - getWidth() / 2f, e.getY() - u) < u) {
+                 releaseAll();
+@@ -729,6 +739,129 @@ final class PadOverlay extends View {
+         }
+     }
+ 
++    // ---- menu tombol Back: on/off, opacity, posisi bebas ----
++    private static final int STICK_AT = 8; // 0..7 = baris PLAY, 8 = analog
++    private final float[][] pos = new float[STICK_AT + 1][2]; // pecahan lebar/tinggi layar; negatif = posisi bawaan
++    private boolean controlsOn = true, moving, menuOpen;
++    private float opacity = 1f, grabX, grabY;
++    private int grabbed = -1;
++
++    private SharedPreferences prefs() { return getContext().getSharedPreferences("kontrol", Context.MODE_PRIVATE); }
++
++    private void loadControls() {
++        final SharedPreferences p = prefs();
++        controlsOn = p.getBoolean("on", true);
++        opacity = p.getFloat("opacity", 1f);
++        for (int i = 0; i <= STICK_AT; i++) {
++            pos[i][0] = p.getFloat("x" + i, -1f);
++            pos[i][1] = p.getFloat("y" + i, -1f);
++        }
++    }
++
++    private void saveControls() {
++        final SharedPreferences.Editor ed = prefs().edit().putBoolean("on", controlsOn).putFloat("opacity", opacity);
++        for (int i = 0; i <= STICK_AT; i++) ed.putFloat("x" + i, pos[i][0]).putFloat("y" + i, pos[i][1]);
++        ed.apply();
++    }
++
++    private float bx(int b) {
++        if (pos[b][0] >= 0) return pos[b][0] * getWidth();
++        return b == STICK_AT ? 229f * getHeight() / 720f : px(PLAY[b]);
++    }
++
++    private float by(int b) {
++        if (pos[b][1] >= 0) return pos[b][1] * getHeight();
++        return (b == STICK_AT ? 518f : PLAY[b][2]) * getHeight() / 720f;
++    }
++
++    private float br(int b) { return (b == STICK_AT ? 98f : PLAY[b][3]) * getHeight() / 720f; }
++
++    private int playHit(float x, float y) {
++        for (int b = STICK_AT; b >= 0; b--)
++            if (Math.hypot(x - bx(b), y - by(b)) < br(b)) return b;
++        return -1;
++    }
++
++    private boolean arrange(MotionEvent e) {
++        final int a = e.getActionMasked();
++        final float x = e.getX(), y = e.getY();
++        if (a == MotionEvent.ACTION_DOWN) {
++            if (Math.hypot(x - getWidth() / 2f, y - u) < u) {
++                moving = false;
++                swallow = true; // sisa sentuhan ini jangan sampai jadi input game
++                grabbed = -1;
++            } else {
++                grabbed = playHit(x, y);
++                if (grabbed >= 0) { grabX = x - bx(grabbed); grabY = y - by(grabbed); }
++            }
++        } else if (a == MotionEvent.ACTION_MOVE && grabbed >= 0) {
++            final float r = br(grabbed);
++            pos[grabbed][0] = Math.max(r, Math.min(getWidth() - r, x - grabX)) / getWidth();
++            pos[grabbed][1] = Math.max(r, Math.min(getHeight() - r, y - grabY)) / getHeight();
++        } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
++            grabbed = -1;
++            saveControls();
++        }
++        invalidate();
++        return true;
++    }
++
++    void showMenu() {
++        if (menuOpen || editing) return;
++        menuOpen = true;
++        moving = false;
++        cancelChord();
++        releaseAll();
++        stickKnobX = stickKnobY = 0;
++        invalidate();
++
++        final Context c = getContext();
++        final int pad = Math.round(20 * getResources().getDisplayMetrics().density);
++        final LinearLayout col = new LinearLayout(c);
++        col.setOrientation(LinearLayout.VERTICAL);
++        col.setPadding(pad, pad, pad, 0);
++
++        final Switch sw = new Switch(c);
++        sw.setText("Tampilkan tombol");
++        sw.setChecked(controlsOn);
++        sw.setOnCheckedChangeListener((v, checked) -> { controlsOn = checked; saveControls(); invalidate(); });
++        col.addView(sw);
++
++        final TextView label = new TextView(c);
++        label.setPadding(0, pad, 0, 0);
++        label.setText("Opacity: " + Math.round(opacity * 100) + "%");
++        col.addView(label);
++
++        final SeekBar bar = new SeekBar(c);
++        bar.setMax(80); // 20%..100%
++        bar.setProgress(Math.round(opacity * 100) - 20);
++        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
++            @Override public void onProgressChanged(SeekBar s, int value, boolean fromUser) {
++                opacity = (value + 20) / 100f;
++                label.setText("Opacity: " + (value + 20) + "%");
++                invalidate();
++            }
++            @Override public void onStartTrackingTouch(SeekBar s) { }
++            @Override public void onStopTrackingTouch(SeekBar s) { saveControls(); }
++        });
++        col.addView(bar);
++
++        final ScrollView scroll = new ScrollView(c);
++        scroll.addView(col);
++        new AlertDialog.Builder(c, android.R.style.Theme_DeviceDefault_Dialog_Alert)
++                .setTitle("Kontrol sentuh")
++                .setView(scroll)
++                .setPositiveButton("Pindahkan tombol", (d, w) -> { controlsOn = true; moving = true; saveControls(); invalidate(); })
++                .setNeutralButton("Reset posisi", (d, w) -> {
++                    for (float[] p : pos) p[0] = p[1] = -1f;
++                    saveControls();
++                    invalidate();
++                })
++                .setNegativeButton("Tutup", null)
++                .setOnDismissListener(d -> menuOpen = false)
++                .show();
++    }
++
+     // gameplay layout, in units of a 720px-high screen: anchor, x from anchor, y, radius, icon
+     private static final float[][] PLAY = {{1f,180f,548f,80f,0f},{1f,459f,288f,44f,1f},{1f,312f,403f,53f,2f},{1f,509f,475f,48f,3f},{1f,370f,604f,62f,4f},{1f,90f,360f,58f,5f},{1f,250f,230f,38f,6f},{2f,0f,669f,36f,7f}};
+     private static final int[] PLAY_KEY = {CROSS,TRIANGLE,CIRCLE,SQUARE,L1,R1,START,MENU};
+@@ -754,7 +887,7 @@ final class PadOverlay extends View {
+ 
+     private boolean play(MotionEvent e) {
+         final int a = e.getActionMasked(), index = e.getActionIndex();
+-        final float k = getHeight() / 720f, sx = 229f * k, sy = 518f * k, sr = 98f * k;
++        final float k = getHeight() / 720f, sx = bx(STICK_AT), sy = by(STICK_AT), sr = 98f * k;
+         final int lifted = a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP ? index : -1;
+         if ((a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) && stickId < 0
+                 && Math.hypot(e.getX(index) - sx, e.getY(index) - sy) < sr * 1.3f) stickId = e.getPointerId(index);
+@@ -773,7 +906,7 @@ final class PadOverlay extends View {
+             boolean on = false;
+             for (int i = 0; i < e.getPointerCount() && a != MotionEvent.ACTION_CANCEL; i++)
+                 if (i != lifted && e.getPointerId(i) != stickId
+-                        && Math.hypot(e.getX(i) - px(PLAY[b]), e.getY(i) - PLAY[b][2] * k) < PLAY[b][3] * k) on = true;
++                        && Math.hypot(e.getX(i) - bx(b), e.getY(i) - by(b)) < br(b)) on = true;
+             final int key = PLAY_KEY[b];
+             if (on != down[key]) {
+                 down[key] = on;
+@@ -817,7 +950,7 @@ final class PadOverlay extends View {
+     private void drawPlay(Canvas c) {
+         final float k = getHeight() / 720f, width = line.getStrokeWidth(), size = text.getTextSize();
+         final boolean held = stickId >= 0;
+-        final float sx = 229f * k, sy = 518f * k;
++        final float sx = bx(STICK_AT), sy = by(STICK_AT);
+         fill.setColor(0x99141414);
+         c.drawCircle(sx, sy, 98f * k, fill);
+         line.setColor(YELLOW); line.setStrokeWidth(6f * k);
+@@ -827,7 +960,7 @@ final class PadOverlay extends View {
+         disc(c, sx + (held ? stickKnobX : 0), sy + (held ? stickKnobY : 0), 45f * k, held);
+         for (int b = 0; b < PLAY.length; b++) {
+             final boolean on = down[PLAY_KEY[b]];
+-            final float x = px(PLAY[b]), y = PLAY[b][2] * k, r = PLAY[b][3] * k * (on ? .93f : 1f);
++            final float x = bx(b), y = by(b), r = PLAY[b][3] * k * (on ? .93f : 1f);
+             final boolean named = !PLAY_NAME[b].isEmpty();
+             disc(c, x, y, r, on);
+             icon(c, ICON[(int) PLAY[b][4]], x, named ? y - r * .14f : y, r * (named ? ICON_SCALE * .85f : ICON_SCALE));
+@@ -888,8 +1021,14 @@ final class PadOverlay extends View {
+         shownBaseX = stickBaseX; shownBaseY = stickBaseY; shownKnobX = stickKnobX; shownKnobY = stickKnobY;
+         line.setColor(YELLOW);
+         if (!editing) {
+-            pill(c, new RectF(getWidth() / 2f - u, .5f * u, getWidth() / 2f + u, 1.5f * u), touchMode ? "MAIN" : "SENTUH", false, u);
+-            if (!touchMode && drawn(PadCustomization.CROSS)) drawPlay(c);
++            if (!controlsOn && !moving) return;
++            pill(c, new RectF(getWidth() / 2f - u, .5f * u, getWidth() / 2f + u, 1.5f * u), moving ? "SELESAI" : touchMode ? "MAIN" : "SENTUH", false, u);
++            if (moving || (!touchMode && drawn(PadCustomization.CROSS))) {
++                final float alpha = moving ? Math.max(.5f, opacity) : opacity;
++                c.saveLayerAlpha(0, 0, getWidth(), getHeight(), Math.round(255f * alpha));
++                drawPlay(c);
++                c.restore();
++            }
+             return;
+         }
+         if (showStick()) { beginControl(c, PadCustomization.STICK); drawStick(c); endControl(c); }
