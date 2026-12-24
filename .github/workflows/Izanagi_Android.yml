@@ -31,26 +31,17 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
       - name: Build Debug APK
-        working-directory: izanagi
-        run: |
-          echo "Isi folder izanagi:"
-          ls -la
-          echo "Isi folder izanagi/android:"
-          ls -la android || true
-          if [ -f "android/gradlew" ]; then
-            cd android && chmod +x gradlew && ./gradlew assembleDebug
-          elif [ -f "gradlew" ]; then
-            chmod +x gradlew && ./gradlew assembleDebug
-          else
-            echo "gradlew tidak ditemukan, mencoba system gradle..."
-            cd android && gradle assembleDebug
-          fi
+        working-directory: izanagi/android
+        run: gradle assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Izanagi-Indonesia-APK
-          path: |
-            izanagi/android/app/build/outputs/apk/debug/*.apk
-            izanagi/app/build/outputs/apk/debug/*.apk
+          path: izanagi/android/app/build/outputs/apk/debug/*.apk
