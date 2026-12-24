@@ -1,0 +1,20 @@
+diff --git a/src/platform/config/p4cfg.c b/src/platform/config/p4cfg.c
+index 57441ee..8522506 100644
+--- a/src/platform/config/p4cfg.c
++++ b/src/platform/config/p4cfg.c
+@@ -88,12 +88,12 @@ const char *p4cfg_template(void)
+            "# smooth (continuous at the output resolution: no stair-steps) or sharp (smooth with crisp texel edges). Left out (the default): sharp. No effect at the original size.\n"
+            "# hud_filter = sharp\n"
+            "# 4:3: original picture; 16:9: wider horizontal view; auto: match the window without stretching the interface.\n"
+-           "aspect = 4:3\n"
++           "aspect = auto\n"
+            "# Wide aspects only: an event (cutscene) shot is staged for a 4:3 frame. safe (the default): a shot not yet checked for the wide picture is drawn as the original 4:3 picture with black bars at its sides, and goes wide once it is checked; wide: every event shot is drawn wide.\n"
+-           "# event_shots = safe\n"
++           "event_shots = wide\n"
+            "# Movies only: bars keeps the original picture; zoom fills uniformly and crops centrally; stretch fills non-uniformly; fill keeps the whole picture and fills the bars with a blurred copy of it (subtitles stay whole).\n"
+            "# crop cuts only the movie's own black bars inside the picture, scales the content to the screen height and fills the sides with a blurred copy.\n"
+-           "movie_fit = bars\n"
++           "movie_fit = crop\n"
+            "# Movies only, when the picture is larger than the original 640x448: pixel (hard blocks, as a PS2 picture scaled up), smooth (bilinear, the default) or cubic (bicubic, sharper). No effect at the original size.\n"
+            "# movie_filter = smooth\n"
+            "# Enhanced resolutions only: native keeps the previous-frame copy that the afterimage and haze effects blend in at the original 640x448 sample grid (as the PS2 drew it, and cheaper); full copies it at the render resolution.\n"
