@@ -196,7 +196,7 @@ index 0000000..b4ac0e8
 +    }
 +}
 diff --git a/android/app/src/main/java/org/p4pc/game/PadOverlay.java b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
-index d6221f2..9693a29 100644
+index d6221f2..d7d162d 100644
 --- a/android/app/src/main/java/org/p4pc/game/PadOverlay.java
 +++ b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
 @@ -1,9 +1,6 @@
@@ -281,7 +281,7 @@ index d6221f2..9693a29 100644
 -            @Override public void onStopTrackingTouch(SeekBar s) { saveControls(); }
          });
 -        col.addView(bar);
-+        SDLActivity.mLayout.addView(menu, new android.widget.RelativeLayout.LayoutParams(-1, -1));
++        ((android.view.ViewGroup) getParent()).addView(menu, new android.view.ViewGroup.LayoutParams(-1, -1));
 +    }
  
 -        final ScrollView scroll = new ScrollView(c);
@@ -299,7 +299,7 @@ index d6221f2..9693a29 100644
 -                .setOnDismissListener(d -> menuOpen = false)
 -                .show();
 +    private void closeMenu() {
-+        if (menu != null) SDLActivity.mLayout.removeView(menu);
++        if (menu != null) ((android.view.ViewGroup) getParent()).removeView(menu);
 +        menu = null;
 +        menuOpen = false;
 +        invalidate();
