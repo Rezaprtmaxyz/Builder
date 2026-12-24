@@ -1,0 +1,369 @@
+diff --git a/android/app/src/main/java/org/p4pc/game/P4Activity.java b/android/app/src/main/java/org/p4pc/game/P4Activity.java
+index 3699f13..72210b5 100644
+--- a/android/app/src/main/java/org/p4pc/game/P4Activity.java
++++ b/android/app/src/main/java/org/p4pc/game/P4Activity.java
+@@ -1,5 +1,9 @@
+ package org.p4pc.game;
+ 
++import android.widget.RelativeLayout;
++import android.widget.TextView;
++import android.os.SystemClock;
++import android.app.AlertDialog;
+ import android.content.Intent;
+ import android.net.Uri;
+ import android.os.Bundle;
+@@ -37,6 +41,7 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
+     /** The touch pad's analog stick (PadOverlay): the thumb's offset in units of the stick's travel, y down; (0, 0) releases. */
+     static native void nativeTouchStick(float x, float y);
+     static native void nativeSavePadLayout(String value);
++    private static native int nativeFlipCount();
+     /** One line into the game's log (boot.log), as "p4pc touchpad: ..." */
+     static native void nativeLog(String line);
+ 
+@@ -131,6 +136,7 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
+             pad = new PadOverlay(this, initialPadLayout != null ? initialPadLayout : savedPadLayout());
+             pad.editListener = this::updatePadVisibility;
+             SDLActivity.mLayout.addView(pad);
++            setFpsVisible(getSharedPreferences("kontrol", MODE_PRIVATE).getBoolean("fps", false));
+             padLog("touch controls: " + PadPolicy.NAMES[padMode] + "\n" + PadOverlay.describeDevices().trim().replace("\n", "\np4pc touchpad: "));
+             padDevices = (InputManager) getSystemService(INPUT_SERVICE);
+             padDevices.registerInputDeviceListener(padDeviceListener, null);
+@@ -282,8 +288,50 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
+         if (keyboardDevices != null) nativeHardwareKeyboardChanged(PadOverlay.hasKeyboard());
+     }
+ 
++    private TextView fpsView;
++    private int lastFlips;
++    private long lastTime;
++    private final Runnable fpsTick = new Runnable() {
++        @Override public void run() {
++            final int flips = nativeFlipCount();
++            final long now = SystemClock.elapsedRealtime();
++            if (lastTime != 0) fpsView.setText("FPS: " + Math.round((flips - lastFlips) * 1000f / (now - lastTime)));
++            lastFlips = flips;
++            lastTime = now;
++            fpsView.postDelayed(this, 1000);
++        }
++    };
++
++    void setFpsVisible(boolean show) {
++        if (fpsView == null) {
++            if (!show) return;
++            fpsView = new TextView(this);
++            fpsView.setTextColor(0xFF00FF66);
++            fpsView.setBackgroundColor(0x99000000);
++            fpsView.setPadding(16, 6, 16, 6);
++            SDLActivity.mLayout.addView(fpsView, new RelativeLayout.LayoutParams(-2, -2));
++        }
++        fpsView.removeCallbacks(fpsTick);
++        lastTime = 0;
++        fpsView.setText("FPS: -");
++        fpsView.setVisibility(show ? View.VISIBLE : View.GONE);
++        if (show) fpsView.post(fpsTick);
++    }
++
++    void confirmExit() {
++        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
++                .setTitle("Keluar game?")
++                .setMessage("Progres yang belum di-save akan hilang.")
++                .setPositiveButton("Keluar", (d, w) -> {
++                    SDLActivity.nativeSendQuit(); // jalur keluar normal game (SDL_EVENT_QUIT)
++                })
++                .setNegativeButton("Batal", null)
++                .show();
++    }
++
+     @Override
+     protected void onDestroy() {
++        if (fpsView != null) fpsView.removeCallbacks(fpsTick);
+         if (padDevices != null) {
+             padDevices.unregisterInputDeviceListener(padDeviceListener);
+             padDevices = null;
+diff --git a/android/app/src/main/java/org/p4pc/game/P4Menu.java b/android/app/src/main/java/org/p4pc/game/P4Menu.java
+new file mode 100644
+index 0000000..b4ac0e8
+--- /dev/null
++++ b/android/app/src/main/java/org/p4pc/game/P4Menu.java
+@@ -0,0 +1,110 @@
++package org.p4pc.game;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.Typeface;
++import android.view.MotionEvent;
++import android.view.View;
++
++/** Menu full screen bergaya kuning-hitam. Koordinat dalam satuan layar tinggi 720. */
++final class P4Menu extends View {
++    interface Host {
++        String value(int row);              // null = baris tanpa nilai
++        void select(int row, int direction); // direction -1/+1 untuk opacity
++    }
++
++    private static final String[] ROWS = {"TAMPILKAN TOMBOL", "OPACITY", "STATISTIK FPS",
++            "PINDAHKAN TOMBOL", "RESET POSISI", "KELUAR GAME", "LANJUTKAN"};
++    private static final int YELLOW = 0xFFFFE52E, PALE = 0xFFFFF59A, INK = 0xFF141414, ORANGE = 0xFFFF9A1F;
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Path path = new Path();
++    private final Host host;
++    private int held = -1;
++    private float k, w, h;
++
++    P4Menu(Context c, Host host) {
++        super(c);
++        this.host = host;
++        paint.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD_ITALIC));
++    }
++
++    private void measureUnits() {
++        k = Math.min(getHeight() / 720f, getWidth() / 1280f);
++        w = getWidth() / k;
++        h = getHeight() / k;
++    }
++
++    private float top(int row) { return (h - 720) / 2 + 58 + row * 83; }
++
++    private void quad(Canvas c, int color, float... p) {
++        path.rewind();
++        path.moveTo(p[0], p[1]);
++        for (int i = 2; i < p.length; i += 2) path.lineTo(p[i], p[i + 1]);
++        path.close();
++        paint.setColor(color);
++        c.drawPath(path, paint);
++    }
++
++    private void text(Canvas c, String s, float x, float y, float size, int color, Paint.Align align) {
++        paint.setColor(color);
++        paint.setTextSize(size);
++        paint.setTextAlign(align);
++        c.drawText(s, x, y, paint);
++    }
++
++    @Override
++    protected void onDraw(Canvas c) {
++        measureUnits();
++        c.scale(k, k);
++        c.drawColor(0xF2FFE52E);
++        quad(c, INK, 0, 0, 430, 0, 290, h, 0, h);
++        quad(c, ORANGE, 430, 0, 460, 0, 320, h, 290, h);
++        quad(c, ORANGE, 0, h - 62, w, h - 62, w, h - 40, 0, h - 40);
++        quad(c, 0xFFFFFFFF, 0, h - 40, w, h - 40, w, h - 24, 0, h - 24);
++        quad(c, 0xFF5B37F0, 0, h - 24, w, h - 24, w, h - 14, 0, h - 14);
++        c.save();
++        c.rotate(-8, 190, h / 2);
++        text(c, "MENU", 180, h / 2, 118, YELLOW, Paint.Align.CENTER);
++        text(c, "tekan BACK untuk kembali", 180, h / 2 + 46, 26, 0xFFFFFFFF, Paint.Align.CENTER);
++        c.restore();
++
++        final float left = w - 790, right = w - 60;
++        for (int i = 0; i < ROWS.length; i++) {
++            final float y = top(i);
++            final boolean on = i == held;
++            quad(c, on ? INK : PALE, left + 18, y, right + 18, y, right, y + 68, left, y + 68);
++            text(c, ROWS[i], left + 42, y + 47, 36, on ? YELLOW : INK, Paint.Align.LEFT);
++            final String v = host.value(i);
++            if (v == null) continue;
++            quad(c, INK, right - 238, y + 7, right + 3, y + 7, right - 9, y + 61, right - 250, y + 61);
++            text(c, v, right - 123, y + 47, 34, YELLOW, Paint.Align.CENTER);
++        }
++    }
++
++    @Override
++    public boolean onTouchEvent(MotionEvent e) {
++        measureUnits();
++        final float x = e.getX() / k, y = e.getY() / k;
++        int row = -1;
++        for (int i = 0; i < ROWS.length; i++)
++            if (x >= w - 790 && x <= w - 42 && y >= top(i) && y <= top(i) + 68) row = i;
++        switch (e.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++                held = row;
++                break;
++            case MotionEvent.ACTION_UP:
++                if (row >= 0 && row == held) host.select(row, x < w - 183 ? -1 : 1);
++                held = -1;
++                break;
++            case MotionEvent.ACTION_CANCEL:
++                held = -1;
++                break;
++            default:
++                break;
++        }
++        invalidate();
++        return true; // sentuhan tidak boleh tembus ke game
++    }
++}
+diff --git a/android/app/src/main/java/org/p4pc/game/PadOverlay.java b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
+index d6221f2..9693a29 100644
+--- a/android/app/src/main/java/org/p4pc/game/PadOverlay.java
++++ b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
+@@ -1,9 +1,6 @@
+ package org.p4pc.game;
+ 
+-import android.widget.Switch;
+-import android.widget.ScrollView;
+ import android.content.SharedPreferences;
+-import android.app.AlertDialog;
+ import android.content.Context;
+ import android.app.Activity;
+ import android.graphics.Canvas;
+@@ -806,60 +803,54 @@ final class PadOverlay extends View {
+         return true;
+     }
+ 
++    private P4Menu menu;
++
++    /** Back HP: buka menu, atau tutup kalau sudah terbuka. */
+     void showMenu() {
+-        if (menuOpen || editing) return;
++        if (menuOpen) { closeMenu(); return; }
++        if (editing) return;
+         menuOpen = true;
+         moving = false;
+         cancelChord();
+         releaseAll();
+         stickKnobX = stickKnobY = 0;
+         invalidate();
++        menu = new P4Menu(getContext(), new P4Menu.Host() {
++            @Override public String value(int row) {
++                if (row == 0) return controlsOn ? "ON" : "OFF";
++                if (row == 1) return "\u25C0  " + Math.round(opacity * 100) + "%  \u25B6";
++                if (row == 2) return prefs().getBoolean("fps", false) ? "ON" : "OFF";
++                return null;
++            }
+ 
+-        final Context c = getContext();
+-        final int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+-        final LinearLayout col = new LinearLayout(c);
+-        col.setOrientation(LinearLayout.VERTICAL);
+-        col.setPadding(pad, pad, pad, 0);
+-
+-        final Switch sw = new Switch(c);
+-        sw.setText("Tampilkan tombol");
+-        sw.setChecked(controlsOn);
+-        sw.setOnCheckedChangeListener((v, checked) -> { controlsOn = checked; saveControls(); invalidate(); });
+-        col.addView(sw);
+-
+-        final TextView label = new TextView(c);
+-        label.setPadding(0, pad, 0, 0);
+-        label.setText("Opacity: " + Math.round(opacity * 100) + "%");
+-        col.addView(label);
+-
+-        final SeekBar bar = new SeekBar(c);
+-        bar.setMax(80); // 20%..100%
+-        bar.setProgress(Math.round(opacity * 100) - 20);
+-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+-            @Override public void onProgressChanged(SeekBar s, int value, boolean fromUser) {
+-                opacity = (value + 20) / 100f;
+-                label.setText("Opacity: " + (value + 20) + "%");
++            @Override public void select(int row, int direction) {
++                final P4Activity activity = (P4Activity) getContext();
++                switch (row) {
++                    case 0: controlsOn = !controlsOn; break;
++                    case 1: opacity = Math.max(20, Math.min(100, Math.round(opacity * 100) + 10 * direction)) / 100f; break;
++                    case 2: {
++                        final boolean show = !prefs().getBoolean("fps", false);
++                        prefs().edit().putBoolean("fps", show).apply();
++                        activity.setFpsVisible(show);
++                        break;
++                    }
++                    case 3: controlsOn = true; moving = true; closeMenu(); break;
++                    case 4: for (float[] p : pos) p[0] = p[1] = -1f; break;
++                    case 5: activity.confirmExit(); return;
++                    default: closeMenu(); break;
++                }
++                saveControls();
+                 invalidate();
+             }
+-            @Override public void onStartTrackingTouch(SeekBar s) { }
+-            @Override public void onStopTrackingTouch(SeekBar s) { saveControls(); }
+         });
+-        col.addView(bar);
++        SDLActivity.mLayout.addView(menu, new android.widget.RelativeLayout.LayoutParams(-1, -1));
++    }
+ 
+-        final ScrollView scroll = new ScrollView(c);
+-        scroll.addView(col);
+-        new AlertDialog.Builder(c, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+-                .setTitle("Kontrol sentuh")
+-                .setView(scroll)
+-                .setPositiveButton("Pindahkan tombol", (d, w) -> { controlsOn = true; moving = true; saveControls(); invalidate(); })
+-                .setNeutralButton("Reset posisi", (d, w) -> {
+-                    for (float[] p : pos) p[0] = p[1] = -1f;
+-                    saveControls();
+-                    invalidate();
+-                })
+-                .setNegativeButton("Tutup", null)
+-                .setOnDismissListener(d -> menuOpen = false)
+-                .show();
++    private void closeMenu() {
++        if (menu != null) SDLActivity.mLayout.removeView(menu);
++        menu = null;
++        menuOpen = false;
++        invalidate();
+     }
+ 
+     // gameplay layout, in units of a 720px-high screen: anchor, x from anchor, y, radius, icon
+diff --git a/src/platform/android/android_main.c b/src/platform/android/android_main.c
+index 722edf8..cadc687 100644
+--- a/src/platform/android/android_main.c
++++ b/src/platform/android/android_main.c
+@@ -836,9 +836,20 @@ static void perf_clock_hold_and_cores(unsigned flip, uint64_t work_ns) {
+     }
+ }
+ 
++static volatile unsigned sFlipCount; /* dibaca overlay FPS */
++
++JNIEXPORT jint JNICALL Java_org_p4pc_game_P4Activity_nativeFlipCount(JNIEnv *env, jclass cls)
++{
++    (void)env;
++    (void)cls;
++    return (jint)sFlipCount;
++}
++
+ static void perf_flip(unsigned flip, uint64_t work_ns) {
+     static int first = 1;
+ 
++    sFlipCount = flip;
++
+     if (first) {
+         first = 0;
+         perf_first_flip();
+diff --git a/src/platform/config/p4cfg.c b/src/platform/config/p4cfg.c
+index ff22d59..c8ba98c 100644
+--- a/src/platform/config/p4cfg.c
++++ b/src/platform/config/p4cfg.c
+@@ -856,7 +856,12 @@ static void readVideo(P4CfgVideo *video, const char *resolution)
+     video->fullscreen = device || boolValue(p4cfg_get("video.fullscreen"), 0);
+     video->width = clampInt(p4cfg_int("video.width", 640), 160, 16384);
+     video->height = clampInt(p4cfg_int("video.height", 448), 112, 16384);
+-    videoResolution(video, resolution != NULL && resolution[0] != '\0' ? resolution : p4cfg_default_resolution(p4cfg_player_run(), device));
++    if (resolution == NULL || resolution[0] == '\0') resolution = p4cfg_default_resolution(p4cfg_player_run(), device);
++#ifdef __ANDROID__
++    /* Android hanya punya dua pilihan: nilai lama (scale:N, native:2) jadi 960x672. */
++    if (resolution != NULL && strcmp(resolution, "native") != 0) resolution = P4CFG_LOW_TIER_RESOLUTION;
++#endif
++    videoResolution(video, resolution);
+     v = p4cfg_get("video.aspect");
+     videoAspect(video, v);
+     v = p4cfg_get("video.movie_fit");
+diff --git a/src/render/p4gl_context.c b/src/render/p4gl_context.c
+index 9b57600..1e30a86 100644
+--- a/src/render/p4gl_context.c
++++ b/src/render/p4gl_context.c
+@@ -187,9 +187,13 @@ static void resolutionFormat(char *out, size_t capacity, void *unused)
+ 
+ static void resolutionAdjust(int direction, void *unused)
+ {
++#ifdef __ANDROID__
++    static const char *const choices[] = {P4CFG_LOW_TIER_RESOLUTION, "native"};
++#else
+     static const char *const choices[] = {"scale:1", P4CFG_LOW_TIER_RESOLUTION, "scale:2", "scale:3", "scale:4",
+         "scale:5", "scale:6", "scale:7", "scale:8", "native:2", "native", "1366x768",
+         "1920x1080", "2560x1440", "3840x2160"};
++#endif
+     const int count = (int)(sizeof choices / sizeof choices[0]);
+     char current[48];
+     P4CfgVideo candidate;
