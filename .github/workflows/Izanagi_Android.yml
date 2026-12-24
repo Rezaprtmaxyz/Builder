@@ -1,0 +1,47 @@
+name: Build Izanagi Android
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Builder
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Checkout Izanagi fork
+        uses: actions/checkout@v4
+        with:
+          repository: Rezaprtmaxyz/Izanagi
+          path: izanagi
+
+      - name: Apply Indonesian menu patch
+        working-directory: izanagi
+        run: |
+          git apply --check ../builder/patches/izanagi-menu-indonesia-p4.patch
+          git apply ../builder/patches/izanagi-menu-indonesia-p4.patch
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build Debug APK
+        working-directory: izanagi/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Izanagi-Indonesia-APK
+          path: izanagi/android/app/build/outputs/apk/debug/*.apk
