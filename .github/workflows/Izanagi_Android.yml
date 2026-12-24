@@ -32,13 +32,25 @@ jobs:
           java-version: 17
 
       - name: Build Debug APK
-        working-directory: izanagi/android
+        working-directory: izanagi
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          echo "Isi folder izanagi:"
+          ls -la
+          echo "Isi folder izanagi/android:"
+          ls -la android || true
+          if [ -f "android/gradlew" ]; then
+            cd android && chmod +x gradlew && ./gradlew assembleDebug
+          elif [ -f "gradlew" ]; then
+            chmod +x gradlew && ./gradlew assembleDebug
+          else
+            echo "gradlew tidak ditemukan, mencoba system gradle..."
+            cd android && gradle assembleDebug
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Izanagi-Indonesia-APK
-          path: izanagi/android/app/build/outputs/apk/debug/*.apk
+          path: |
+            izanagi/android/app/build/outputs/apk/debug/*.apk
+            izanagi/app/build/outputs/apk/debug/*.apk
