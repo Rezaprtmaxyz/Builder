@@ -68,7 +68,7 @@ jobs:
               git config --global --add safe.directory "*"
               export P4PC_ANDROID_ABI=arm64-v8a P4PC_ANDROID_BUILD=release
               export P4PC_ANDROID_VERSION_NAME="$(git describe --tags --always --long)"
-              export P4PC_ANDROID_VERSION_CODE="$(git rev-list --count HEAD)"
+              export P4PC_ANDROID_VERSION_CODE="$((100000 + ${{ github.run_number }}))"
               sh /lane/src/tools/android_ci_run.sh /lane/build
             '
           ls -l dist
@@ -78,20 +78,12 @@ jobs:
         run: |
           APK_IN="dist/p4pc-arm64-v8a-release.apk"
           APK_OUT="dist/Izanagi-Indonesia-signed.apk"
-          if [ -f "../builder/debug.keystore" ]; then
-            KS="../builder/debug.keystore"
-          else
-            KS="/tmp/temp-debug.keystore"
-            keytool -genkeypair -v -keystore "$KS" -storepass android -alias androiddebugkey \
-              -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          KS="../builder/debug.keystore"
+          # Kunci harus selalu sama, kalau tidak APK baru tidak bisa menimpa yang lama.
+          test -f "$KS"
           APKSIGNER="$(find /usr/local/lib/android/sdk/build-tools -name apksigner | sort -V | tail -n 1)"
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out "$APK_OUT" "$APK_IN"
-          else
-            cp "$APK_IN" "$APK_OUT"
-          fi
+          "$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out "$APK_OUT" "$APK_IN"
+          "$APKSIGNER" verify --print-certs "$APK_OUT"
           ls -l dist
 
       - name: Cache permissions
