@@ -39,8 +39,7 @@ jobs:
           git apply "$PATCH"
 
       - name: Build Docker Android CI image
-        working-directory: izanagi
-        uses: ./.github/actions/ci-image
+        uses: ./izanagi/.github/actions/ci-image
         with:
           name: izanagi-android-ci
           key: ${{ hashFiles('izanagi/ci/android/**') }}
