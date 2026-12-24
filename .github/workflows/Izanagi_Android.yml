@@ -37,6 +37,7 @@ jobs:
           fi
           git apply --check "$PATCH"
           git apply "$PATCH"
+          git apply ../builder/patches-izanagi/izanagi-fullscreen.patch
 
       - name: Build Docker Android CI image
         uses: ./izanagi/.github/actions/ci-image
