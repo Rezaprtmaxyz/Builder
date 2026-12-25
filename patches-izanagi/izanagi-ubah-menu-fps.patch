@@ -1,5 +1,5 @@
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Activity.java b/android/app/src/main/java/org/p4pc/game/P4Activity.java
-index 3699f13..b7b51d8 100644
+index 3699f13..48e8b6e 100644
 --- a/android/app/src/main/java/org/p4pc/game/P4Activity.java
 +++ b/android/app/src/main/java/org/p4pc/game/P4Activity.java
 @@ -1,5 +1,9 @@
@@ -88,11 +88,12 @@ index 3699f13..b7b51d8 100644
          if (padDevices != null) {
              padDevices.unregisterInputDeviceListener(padDeviceListener);
              padDevices = null;
-@@ -306,6 +354,12 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
+@@ -306,6 +354,13 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
          nativeSetEnv("P4PC_SAVE_DIR", saves.getPath());
          nativeSetEnv("P4PC_LOG_FILE", new File(files, "boot.log").getPath());
          nativeSetEnv("P4PC_LOGCAT", "1"); // the log goes to logcat as well, unless a test launch says env0=P4PC_LOGCAT=0
 +        nativeSetEnv("P4PC_GLSTATS", "1"); // diagnosa FPS drop: draw, upload, dan waktu swap/present masuk boot.log
++        nativeSetEnv("P4PC_RENDER_THREAD_STATS", "1"); // rincian waktu thread render: sibuk, swap, nunggu sinkron, biaya per jenis perintah
 +        if (getSharedPreferences("kontrol", MODE_PRIVATE).getBoolean("performa", false)) {
 +            nativeSetEnv("P4PC_GS_BLEND", "0");         // blending biasa, bukan emulasi GS per pixel
 +            nativeSetEnv("P4PC_IM2D_EXACT", "0");       // sprite 2D tanpa shader "exact cells"
