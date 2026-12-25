@@ -1,5 +1,5 @@
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Activity.java b/android/app/src/main/java/org/p4pc/game/P4Activity.java
-index 3699f13..2a335ff 100644
+index 3699f13..b7b51d8 100644
 --- a/android/app/src/main/java/org/p4pc/game/P4Activity.java
 +++ b/android/app/src/main/java/org/p4pc/game/P4Activity.java
 @@ -1,5 +1,9 @@
@@ -88,11 +88,16 @@ index 3699f13..2a335ff 100644
          if (padDevices != null) {
              padDevices.unregisterInputDeviceListener(padDeviceListener);
              padDevices = null;
-@@ -306,6 +354,7 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
+@@ -306,6 +354,12 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
          nativeSetEnv("P4PC_SAVE_DIR", saves.getPath());
          nativeSetEnv("P4PC_LOG_FILE", new File(files, "boot.log").getPath());
          nativeSetEnv("P4PC_LOGCAT", "1"); // the log goes to logcat as well, unless a test launch says env0=P4PC_LOGCAT=0
 +        nativeSetEnv("P4PC_GLSTATS", "1"); // diagnosa FPS drop: draw, upload, dan waktu swap/present masuk boot.log
++        if (getSharedPreferences("kontrol", MODE_PRIVATE).getBoolean("performa", false)) {
++            nativeSetEnv("P4PC_GS_BLEND", "0");         // blending biasa, bukan emulasi GS per pixel
++            nativeSetEnv("P4PC_IM2D_EXACT", "0");       // sprite 2D tanpa shader "exact cells"
++            nativeSetEnv("P4PC_RENDER_THREAD_DEPTH", "2");
++        }
          try { // the app's version, for the log's header (the native side has no other way to know which build it is)
              final android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
              final long code = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
@@ -168,7 +173,7 @@ index 8480ff5..4e49443 100644
          refreshCrashBanner();
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Menu.java b/android/app/src/main/java/org/p4pc/game/P4Menu.java
 new file mode 100644
-index 0000000..9425130
+index 0000000..fbcc834
 --- /dev/null
 +++ b/android/app/src/main/java/org/p4pc/game/P4Menu.java
 @@ -0,0 +1,110 @@
@@ -189,7 +194,7 @@ index 0000000..9425130
 +        void select(int row, int direction); // direction -1/+1 untuk opacity
 +    }
 +
-+    private static final String[] ROWS = {"TOMBOL VIRTUAL", "OPACITY", "STATISTIK FPS",
++    private static final String[] ROWS = {"TOMBOL VIRTUAL", "OPACITY", "STATISTIK FPS", "MODE PERFORMA",
 +            "PINDAHKAN TOMBOL", "RESET POSISI", "KELUAR GAME", "LANJUTKAN"};
 +    private static final int YELLOW = 0xFFFFE52E, PALE = 0xFFFFF59A, INK = 0xFF141414, ORANGE = 0xFFFF9A1F;
 +    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -210,7 +215,7 @@ index 0000000..9425130
 +        h = getHeight() / k;
 +    }
 +
-+    private float top(int row) { return (h - 720) / 2 + 58 + row * 83; }
++    private float top(int row) { return (h - 720) / 2 + 36 + row * 75; }
 +
 +    private void quad(Canvas c, int color, float... p) {
 +        path.rewind();
@@ -248,12 +253,12 @@ index 0000000..9425130
 +        for (int i = 0; i < ROWS.length; i++) {
 +            final float y = top(i);
 +            final boolean on = i == held;
-+            quad(c, on ? INK : PALE, left + 18, y, right + 18, y, right, y + 68, left, y + 68);
-+            text(c, ROWS[i], left + 42, y + 47, 36, on ? YELLOW : INK, Paint.Align.LEFT);
++            quad(c, on ? INK : PALE, left + 18, y, right + 18, y, right, y + 66, left, y + 66);
++            text(c, ROWS[i], left + 42, y + 46, 36, on ? YELLOW : INK, Paint.Align.LEFT);
 +            final String v = host.value(i);
 +            if (v == null) continue;
-+            quad(c, INK, right - 238, y + 7, right + 3, y + 7, right - 9, y + 61, right - 250, y + 61);
-+            text(c, v, right - 123, y + 47, 34, YELLOW, Paint.Align.CENTER);
++            quad(c, INK, right - 238, y + 7, right + 3, y + 7, right - 9, y + 59, right - 250, y + 59);
++            text(c, v, right - 123, y + 46, 34, YELLOW, Paint.Align.CENTER);
 +        }
 +    }
 +
@@ -263,7 +268,7 @@ index 0000000..9425130
 +        final float x = e.getX() / k, y = e.getY() / k;
 +        int row = -1;
 +        for (int i = 0; i < ROWS.length; i++)
-+            if (x >= w - 790 && x <= w - 42 && y >= top(i) && y <= top(i) + 68) row = i;
++            if (x >= w - 790 && x <= w - 42 && y >= top(i) && y <= top(i) + 66) row = i;
 +        switch (e.getActionMasked()) {
 +            case MotionEvent.ACTION_DOWN:
 +                held = row;
@@ -283,7 +288,7 @@ index 0000000..9425130
 +    }
 +}
 diff --git a/android/app/src/main/java/org/p4pc/game/PadOverlay.java b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
-index d6221f2..0063ead 100644
+index d6221f2..c779b7a 100644
 --- a/android/app/src/main/java/org/p4pc/game/PadOverlay.java
 +++ b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
 @@ -1,9 +1,6 @@
@@ -426,7 +431,7 @@ index d6221f2..0063ead 100644
          for (int i = 0; i <= STICK_AT; i++) ed.putFloat("x" + i, pos[i][0]).putFloat("y" + i, pos[i][1]);
          ed.apply();
      }
-@@ -806,60 +810,54 @@ final class PadOverlay extends View {
+@@ -806,60 +810,59 @@ final class PadOverlay extends View {
          return true;
      }
  
@@ -448,6 +453,7 @@ index d6221f2..0063ead 100644
 +                if (row == 0) return controlsOn ? "ON" : "OFF";
 +                if (row == 1) return "\u25C0  " + Math.round(opacity * 100) + "%  \u25B6";
 +                if (row == 2) return prefs().getBoolean("fps", false) ? "ON" : "OFF";
++                if (row == 3) return prefs().getBoolean("performa", false) ? "ON" : "OFF";
 +                return null;
 +            }
  
@@ -486,9 +492,13 @@ index d6221f2..0063ead 100644
 +                        activity.setFpsVisible(show);
 +                        break;
 +                    }
-+                    case 3: moving = true; closeMenu(); break;
-+                    case 4: for (float[] p : pos) p[0] = p[1] = -1f; break;
-+                    case 5: activity.confirmExit(); return;
++                    case 3:
++                        prefs().edit().putBoolean("performa", !prefs().getBoolean("performa", false)).apply();
++                        android.widget.Toast.makeText(getContext(), "Berlaku setelah game ditutup lalu dibuka lagi", android.widget.Toast.LENGTH_LONG).show();
++                        break;
++                    case 4: moving = true; closeMenu(); break;
++                    case 5: for (float[] p : pos) p[0] = p[1] = -1f; break;
++                    case 6: activity.confirmExit(); return;
 +                    default: closeMenu(); break;
 +                }
 +                saveControls();
@@ -523,7 +533,7 @@ index d6221f2..0063ead 100644
      }
  
      // gameplay layout, in units of a 720px-high screen: anchor, x from anchor, y, radius, icon
-@@ -891,8 +889,12 @@ final class PadOverlay extends View {
+@@ -891,8 +894,12 @@ final class PadOverlay extends View {
          final int lifted = a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP ? index : -1;
          if ((a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) && stickId < 0
                  && Math.hypot(e.getX(index) - sx, e.getY(index) - sy) < sr * 1.3f) stickId = e.getPointerId(index);
@@ -536,7 +546,7 @@ index d6221f2..0063ead 100644
              if (a == MotionEvent.ACTION_CANCEL || s < 0 || s == lifted) { releaseStick(); stickKnobX = stickKnobY = 0; }
              else {
                  float dx = (e.getX(s) - sx) / sr, dy = (e.getY(s) - sy) / sr;
-@@ -1022,8 +1024,8 @@ final class PadOverlay extends View {
+@@ -1022,8 +1029,8 @@ final class PadOverlay extends View {
          line.setColor(YELLOW);
          if (!editing) {
              if (!controlsOn && !moving) return;
