@@ -1,5 +1,5 @@
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Activity.java b/android/app/src/main/java/org/p4pc/game/P4Activity.java
-index 3699f13..72210b5 100644
+index 3699f13..2a335ff 100644
 --- a/android/app/src/main/java/org/p4pc/game/P4Activity.java
 +++ b/android/app/src/main/java/org/p4pc/game/P4Activity.java
 @@ -1,5 +1,9 @@
@@ -20,6 +20,15 @@ index 3699f13..72210b5 100644
      /** One line into the game's log (boot.log), as "p4pc touchpad: ..." */
      static native void nativeLog(String line);
  
+@@ -71,7 +76,7 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
+         });
+     }
+ 
+-    private void padLog(String line) {
++    void padLog(String line) {
+         Log.i(TAG, "touchpad: " + line);
+         pendingLog.append("p4pc touchpad: ").append(line).append('\n');
+         flushLog();
 @@ -131,6 +136,7 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
              pad = new PadOverlay(this, initialPadLayout != null ? initialPadLayout : savedPadLayout());
              pad.editListener = this::updatePadVisibility;
@@ -79,6 +88,14 @@ index 3699f13..72210b5 100644
          if (padDevices != null) {
              padDevices.unregisterInputDeviceListener(padDeviceListener);
              padDevices = null;
+@@ -306,6 +354,7 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
+         nativeSetEnv("P4PC_SAVE_DIR", saves.getPath());
+         nativeSetEnv("P4PC_LOG_FILE", new File(files, "boot.log").getPath());
+         nativeSetEnv("P4PC_LOGCAT", "1"); // the log goes to logcat as well, unless a test launch says env0=P4PC_LOGCAT=0
++        nativeSetEnv("P4PC_GLSTATS", "1"); // diagnosa FPS drop: draw, upload, dan waktu swap/present masuk boot.log
+         try { // the app's version, for the log's header (the native side has no other way to know which build it is)
+             final android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+             final long code = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Launcher.java b/android/app/src/main/java/org/p4pc/game/P4Launcher.java
 index 8480ff5..4e49443 100644
 --- a/android/app/src/main/java/org/p4pc/game/P4Launcher.java
@@ -266,7 +283,7 @@ index 0000000..9425130
 +    }
 +}
 diff --git a/android/app/src/main/java/org/p4pc/game/PadOverlay.java b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
-index d6221f2..ec86e03 100644
+index d6221f2..bc2e636 100644
 --- a/android/app/src/main/java/org/p4pc/game/PadOverlay.java
 +++ b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
 @@ -1,9 +1,6 @@
@@ -279,7 +296,49 @@ index d6221f2..ec86e03 100644
  import android.content.Context;
  import android.app.Activity;
  import android.graphics.Canvas;
-@@ -585,8 +582,7 @@ final class PadOverlay extends View {
+@@ -273,6 +270,7 @@ final class PadOverlay extends View {
+         }
+         for (int i = START; i < COUNT; i++) setRect(rect[i], PadCustomization.START + i - START);
+         setRect(stickToggle, PadCustomization.TOGGLE);
++        noteStick("screen layout changed");
+         releaseStick();
+         updateGestureExclusion();
+         invalidate();
+@@ -305,11 +303,12 @@ final class PadOverlay extends View {
+     @Override
+     protected void onVisibilityChanged(View changed, int visibility) {
+         super.onVisibilityChanged(changed, visibility);
+-        if (visibility != View.VISIBLE) { releaseStick(); cancelChord(); }
++        if (visibility != View.VISIBLE) { noteStick("pad hidden"); releaseStick(); cancelChord(); }
+     }
+ 
+     @Override
+     protected void onDetachedFromWindow() {
++        noteStick("detached");
+         releaseStick();
+         cancelChord();
+         super.onDetachedFromWindow();
+@@ -344,6 +343,11 @@ final class PadOverlay extends View {
+         P4Activity.nativeTouchStick(x, y);
+     }
+ 
++    /** Diagnosa analog putus: dicatat ke boot.log kalau analog dilepas padahal masih dipegang. */
++    private void noteStick(String why) {
++        if (stickId >= 0 && getContext() instanceof P4Activity) ((P4Activity) getContext()).padLog("stick released: " + why);
++    }
++
+     private void releaseStick() {
+         stickId = -1;
+         sendStick(0f, 0f);
+@@ -459,6 +463,7 @@ final class PadOverlay extends View {
+ 
+     void loadCustomization(String value) {
+         adopt(value);
++        noteStick("layout reload");
+         releaseStick();
+         updateGestureExclusion();
+         if (editing) updateSelection();
+@@ -585,8 +590,7 @@ final class PadOverlay extends View {
      private boolean onControl(float x, float y) {
          if (getVisibility() != View.VISIBLE) return false;
          if (moving) return true;
@@ -289,7 +348,7 @@ index d6221f2..ec86e03 100644
          return hit(x, y) != 0 || (showStick() && !custom.hidden[PadCustomization.STICK] && contains(PadCustomization.STICK, x, y)) ||
                  (drawn(PadCustomization.TOGGLE) && contains(PadCustomization.TOGGLE, x, y));
      }
-@@ -625,20 +621,12 @@ final class PadOverlay extends View {
+@@ -625,20 +629,12 @@ final class PadOverlay extends View {
      public boolean onTouchEvent(MotionEvent e) {
          if (!editing) {
              if (moving) return arrange(e);
@@ -300,21 +359,21 @@ index d6221f2..ec86e03 100644
 -                touchMode = !touchMode;
 -                swallow = true;
 -                invalidate();
--                return true;
--            }
--            if (swallow) {
--                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) swallow = false;
 +            if (swallow) { // sisa sentuhan dari tombol SELESAI
 +                final int act = e.getActionMasked();
 +                if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) swallow = false;
                  return true;
              }
+-            if (swallow) {
+-                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) swallow = false;
+-                return true;
+-            }
 -            return touchMode ? gesture(e) : play(e);
 +            return controlsOn ? play(e) : gesture(e);
          }
          final int action = e.getActionMasked();
          final int index = e.getActionIndex();
-@@ -702,7 +690,7 @@ final class PadOverlay extends View {
+@@ -702,7 +698,7 @@ final class PadOverlay extends View {
      }
  
      /** Menu/dialog: controls hidden; swipe = arrows, tap = confirm, two fingers = back. */
@@ -323,7 +382,7 @@ index d6221f2..ec86e03 100644
      private float startX, startY;
  
      private boolean gesture(MotionEvent e) {
-@@ -742,7 +730,7 @@ final class PadOverlay extends View {
+@@ -742,7 +738,7 @@ final class PadOverlay extends View {
      // ---- menu tombol Back: on/off, opacity, posisi bebas ----
      private static final int STICK_AT = 8; // 0..7 = baris PLAY, 8 = analog
      private final float[][] pos = new float[STICK_AT + 1][2]; // pecahan lebar/tinggi layar; negatif = posisi bawaan
@@ -332,7 +391,7 @@ index d6221f2..ec86e03 100644
      private float opacity = 1f, grabX, grabY;
      private int grabbed = -1;
  
-@@ -750,7 +738,7 @@ final class PadOverlay extends View {
+@@ -750,7 +746,7 @@ final class PadOverlay extends View {
  
      private void loadControls() {
          final SharedPreferences p = prefs();
@@ -341,7 +400,7 @@ index d6221f2..ec86e03 100644
          opacity = p.getFloat("opacity", 1f);
          for (int i = 0; i <= STICK_AT; i++) {
              pos[i][0] = p.getFloat("x" + i, -1f);
-@@ -759,7 +747,7 @@ final class PadOverlay extends View {
+@@ -759,7 +755,7 @@ final class PadOverlay extends View {
      }
  
      private void saveControls() {
@@ -350,7 +409,7 @@ index d6221f2..ec86e03 100644
          for (int i = 0; i <= STICK_AT; i++) ed.putFloat("x" + i, pos[i][0]).putFloat("y" + i, pos[i][1]);
          ed.apply();
      }
-@@ -806,60 +794,54 @@ final class PadOverlay extends View {
+@@ -806,60 +802,54 @@ final class PadOverlay extends View {
          return true;
      }
  
@@ -447,7 +506,20 @@ index d6221f2..ec86e03 100644
      }
  
      // gameplay layout, in units of a 720px-high screen: anchor, x from anchor, y, radius, icon
-@@ -1022,8 +1004,8 @@ final class PadOverlay extends View {
+@@ -891,8 +881,12 @@ final class PadOverlay extends View {
+         final int lifted = a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP ? index : -1;
+         if ((a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) && stickId < 0
+                 && Math.hypot(e.getX(index) - sx, e.getY(index) - sy) < sr * 1.3f) stickId = e.getPointerId(index);
++        // kalau analog terlepas di tengah jalan, ambil lagi jari yang masih ada di sekitarnya
++        for (int i = 0; stickId < 0 && a == MotionEvent.ACTION_MOVE && i < e.getPointerCount(); i++)
++            if (Math.hypot(e.getX(i) - sx, e.getY(i) - sy) < sr * 1.8f) stickId = e.getPointerId(i);
+         if (stickId >= 0) {
+             final int s = e.findPointerIndex(stickId);
++            if (a == MotionEvent.ACTION_CANCEL) noteStick("ACTION_CANCEL from the system");
+             if (a == MotionEvent.ACTION_CANCEL || s < 0 || s == lifted) { releaseStick(); stickKnobX = stickKnobY = 0; }
+             else {
+                 float dx = (e.getX(s) - sx) / sr, dy = (e.getY(s) - sy) / sr;
+@@ -1022,8 +1016,8 @@ final class PadOverlay extends View {
          line.setColor(YELLOW);
          if (!editing) {
              if (!controlsOn && !moving) return;
