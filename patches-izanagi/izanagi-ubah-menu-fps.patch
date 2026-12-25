@@ -1,18 +1,5 @@
-diff --git a/android/app/src/main/java/org/p4pc/game/LogBundle.java b/android/app/src/main/java/org/p4pc/game/LogBundle.java
-index 48845ee..7633be1 100644
---- a/android/app/src/main/java/org/p4pc/game/LogBundle.java
-+++ b/android/app/src/main/java/org/p4pc/game/LogBundle.java
-@@ -23,7 +23,7 @@ import java.util.zip.ZipOutputStream;
-  */
- final class LogBundle {
-     /** The files of the files directory that are logs, in the order they are written. */
--    static final String[] LOGS = {"boot.log", "boot.prev.log", "boot.unclean.log", "p4pc-crash.log"};
-+    static final String[] LOGS = {"boot.log", "boot.prev.log", "boot.unclean.log", "p4pc-crash.log", "gpu.csv"};
- 
-     private LogBundle() {}
- 
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Activity.java b/android/app/src/main/java/org/p4pc/game/P4Activity.java
-index 3699f13..27b7a30 100644
+index 3699f13..4235c21 100644
 --- a/android/app/src/main/java/org/p4pc/game/P4Activity.java
 +++ b/android/app/src/main/java/org/p4pc/game/P4Activity.java
 @@ -1,5 +1,9 @@
@@ -101,12 +88,13 @@ index 3699f13..27b7a30 100644
          if (padDevices != null) {
              padDevices.unregisterInputDeviceListener(padDeviceListener);
              padDevices = null;
-@@ -306,6 +354,14 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
+@@ -306,6 +354,15 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
          nativeSetEnv("P4PC_SAVE_DIR", saves.getPath());
          nativeSetEnv("P4PC_LOG_FILE", new File(files, "boot.log").getPath());
          nativeSetEnv("P4PC_LOGCAT", "1"); // the log goes to logcat as well, unless a test launch says env0=P4PC_LOGCAT=0
-+        if (getSharedPreferences("kontrol", MODE_PRIVATE).getBoolean("profil", false)) { // waktu GPU per tahap ke gpu.csv
-+            nativeSetEnv("P4PC_GPU_TRACE", new File(files, "gpu.csv").getPath());
++        final String[] translated = TextTool.overrideDir(this).list();
++        if (translated != null && translated.length > 0) {
++            nativeSetEnv("P4PC_OVERRIDE_DIR", TextTool.overrideDir(this).getPath());
 +        }
 +        if (getSharedPreferences("kontrol", MODE_PRIVATE).getBoolean("performa", false)) {
 +            nativeSetEnv("P4PC_GS_BLEND", "0");         // blending biasa, bukan emulasi GS per pixel
@@ -117,10 +105,10 @@ index 3699f13..27b7a30 100644
              final android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
              final long code = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Launcher.java b/android/app/src/main/java/org/p4pc/game/P4Launcher.java
-index 8480ff5..8e6fbc8 100644
+index 8480ff5..f276e57 100644
 --- a/android/app/src/main/java/org/p4pc/game/P4Launcher.java
 +++ b/android/app/src/main/java/org/p4pc/game/P4Launcher.java
-@@ -56,24 +56,38 @@ public class P4Launcher extends Activity {
+@@ -56,24 +56,43 @@ public class P4Launcher extends Activity {
          status = new TextView(this);
          status.setPadding(0, 32, 0, 32);
          col.addView(status);
@@ -146,23 +134,28 @@ index 8480ff5..8e6fbc8 100644
          cardsButton.setText("Memory card: pilih, impor, ekspor");
          cardsButton.setOnClickListener(v -> startActivity(new Intent(this, P4CardsActivity.class)));
          col.addView(cardsButton);
-+        final Button logButton = new Button(this);
-+        logButton.setText("Ekspor log (buat cek FPS drop)");
-+        logButton.setOnClickListener(v -> exportLogs());
-+        col.addView(logButton);
-+        final Button gpuButton = new Button(this);
-+        final android.content.SharedPreferences kontrol = getSharedPreferences("kontrol", MODE_PRIVATE);
-+        gpuButton.setText("Rekam GPU: " + (kontrol.getBoolean("profil", false) ? "ON" : "OFF"));
-+        gpuButton.setOnClickListener(v -> {
-+            final boolean on = !kontrol.getBoolean("profil", false);
-+            kontrol.edit().putBoolean("profil", on).apply();
-+            gpuButton.setText("Rekam GPU: " + (on ? "ON" : "OFF"));
++        final Button find = new Button(this);
++        find.setText("Terjemahan: cari kalimat & ekspor");
++        find.setOnClickListener(v -> askPhrase());
++        col.addView(find);
++        final Button install = new Button(this);
++        install.setText("Terjemahan: pasang (.zip), tahan untuk hapus");
++        install.setOnClickListener(v -> {
++            final Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT);
++            open.addCategory(Intent.CATEGORY_OPENABLE);
++            open.setType("application/zip");
++            startActivityForResult(open, 5);
 +        });
-+        col.addView(gpuButton);
++        install.setOnLongClickListener(v -> {
++            TextTool.delete(TextTool.overrideDir(this));
++            Toast.makeText(this, "Terjemahan dihapus", Toast.LENGTH_SHORT).show();
++            return true;
++        });
++        col.addView(install);
          reportInfo = new TextView(this);
          reportInfo.setVisibility(View.GONE);
          col.addView(reportInfo);
-@@ -87,7 +101,31 @@ public class P4Launcher extends Activity {
+@@ -87,7 +106,31 @@ public class P4Launcher extends Activity {
          scroll.setFillViewport(true);
          scroll.addView(col);
          P4Theme.apply(scroll);
@@ -195,6 +188,69 @@ index 8480ff5..8e6fbc8 100644
          refresh();
          refreshTouchPad();
          refreshCrashBanner();
+@@ -158,6 +201,10 @@ public class P4Launcher extends Activity {
+     @Override
+     protected void onActivityResult(int req, int result, Intent data) {
+         super.onActivityResult(req, result, data);
++        if (req == 4 || req == 5) {
++            if (result == RESULT_OK && data != null && data.getData() != null) translationFile(req, data.getData());
++            return;
++        }
+         if (result != RESULT_OK || data == null || data.getData() == null) {
+             return;
+         }
+@@ -275,4 +322,51 @@ public class P4Launcher extends Activity {
+         startActivity(g);
+         finish();
+     }
++    private String phrase = "";
++
++    private void askPhrase() {
++        final android.widget.EditText input = new android.widget.EditText(this);
++        input.setHint("contoh: we have a guest");
++        new android.app.AlertDialog.Builder(this)
++                .setTitle("Kalimat Inggris dari game (2-4 kata)")
++                .setView(input)
++                .setPositiveButton("Cari", (dialog, which) -> {
++                    phrase = input.getText().toString().trim();
++                    if (phrase.length() < 4) return;
++                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("phrase", phrase).apply();
++                    final Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT);
++                    save.addCategory(Intent.CATEGORY_OPENABLE);
++                    save.setType("application/zip");
++                    save.putExtra(Intent.EXTRA_TITLE, "teks-p4.zip");
++                    startActivityForResult(save, 4);
++                })
++                .setNegativeButton("Batal", null)
++                .show();
++    }
++
++    private void translationFile(int req, Uri uri) {
++        final android.content.SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
++        final String iso = prefs.getString("iso", null);
++        Toast.makeText(this, req == 4 ? "Mencari, bisa beberapa menit. Jangan tutup app." : "Memasang...", Toast.LENGTH_LONG).show();
++        new Thread(() -> {
++            String message;
++            try {
++                if (req == 4) {
++                    try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
++                        final int found = TextTool.export(this, Uri.parse(iso), prefs.getString("phrase", phrase), out);
++                        message = "Selesai: " + found + " file cocok";
++                    }
++                } else {
++                    try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
++                        message = TextTool.install(this, in) + " file terjemahan dipasang";
++                    }
++                }
++            } catch (Exception e) {
++                message = "Gagal: " + e.getMessage();
++            }
++            final String shown = message;
++            runOnUiThread(() -> Toast.makeText(this, shown, Toast.LENGTH_LONG).show());
++        }).start();
++    }
++
+ }
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Menu.java b/android/app/src/main/java/org/p4pc/game/P4Menu.java
 new file mode 100644
 index 0000000..fbcc834
@@ -581,6 +637,144 @@ index d6221f2..c779b7a 100644
                  final float alpha = moving ? Math.max(.5f, opacity) : opacity;
                  c.saveLayerAlpha(0, 0, getWidth(), getHeight(), Math.round(255f * alpha));
                  drawPlay(c);
+diff --git a/android/app/src/main/java/org/p4pc/game/TextTool.java b/android/app/src/main/java/org/p4pc/game/TextTool.java
+new file mode 100644
+index 0000000..b0630bd
+--- /dev/null
++++ b/android/app/src/main/java/org/p4pc/game/TextTool.java
+@@ -0,0 +1,132 @@
++package org.p4pc.game;
++
++import android.content.Context;
++import android.net.Uri;
++import android.os.ParcelFileDescriptor;
++
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.channels.FileChannel;
++import java.nio.charset.StandardCharsets;
++import java.util.Locale;
++import java.util.zip.ZipEntry;
++import java.util.zip.ZipInputStream;
++import java.util.zip.ZipOutputStream;
++
++/** Alat terjemahan: cari file di disc yang berisi suatu kalimat, dan pasang file pengganti. */
++final class TextTool {
++    private static final int SECTOR = 2048, MAX_FILE = 8 << 20, MAX_HITS = 15;
++
++    private final FileChannel disc;
++    private final ZipOutputStream zip;
++    private final String phrase;
++    private final StringBuilder list = new StringBuilder();
++    private int hits;
++
++    private TextTool(FileChannel disc, ZipOutputStream zip, String phrase) {
++        this.disc = disc;
++        this.zip = zip;
++        this.phrase = phrase;
++    }
++
++    static File overrideDir(Context c) { return new File(c.getFilesDir(), "terjemahan"); }
++
++    /** Menulis zip berisi file yang cocok dan daftar.txt. Mengembalikan jumlah file yang cocok. */
++    static int export(Context c, Uri iso, String phrase, OutputStream out) throws IOException {
++        try (ParcelFileDescriptor fd = c.getContentResolver().openFileDescriptor(iso, "r");
++             FileInputStream in = new FileInputStream(fd.getFileDescriptor());
++             ZipOutputStream zip = new ZipOutputStream(out)) {
++            final TextTool tool = new TextTool(in.getChannel(), zip, normalize(phrase.getBytes(StandardCharsets.US_ASCII)));
++            tool.volume(0, "", true);
++            zip.putNextEntry(new ZipEntry("daftar.txt"));
++            zip.write(tool.list.toString().getBytes(StandardCharsets.UTF_8));
++            zip.closeEntry();
++            return tool.hits;
++        }
++    }
++
++    private static String normalize(byte[] data) {
++        final String s = new String(data, StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT);
++        return s.replace('\n', ' ').replace('\r', ' ');
++    }
++
++    private ByteBuffer read(long at, int length) throws IOException {
++        final ByteBuffer b = ByteBuffer.allocate(length).order(ByteOrder.LITTLE_ENDIAN);
++        while (b.hasRemaining()) {
++            if (disc.read(b, at + b.position()) < 0) throw new IOException("Disc terpotong");
++        }
++        return b;
++    }
++
++    private void volume(long base, String label, boolean root) throws IOException {
++        final ByteBuffer pvd = read(base + 16L * SECTOR, SECTOR);
++        if (pvd.get(0) != 1 || pvd.get(1) != 'C' || pvd.get(2) != 'D') throw new IOException("Bukan file ISO yang dikenal");
++        directory(base, pvd.getInt(156 + 2), pvd.getInt(156 + 10), label, root, 0);
++    }
++
++    private void directory(long base, int sector, int size, String path, boolean root, int depth) throws IOException {
++        if (depth > 8 || size <= 0 || size > MAX_FILE) return;
++        final ByteBuffer d = read(base + (long) sector * SECTOR, size);
++        for (int at = 0; at < size; ) {
++            final int length = d.get(at) & 255;
++            if (length == 0) { at = (at / SECTOR + 1) * SECTOR; continue; }
++            final int start = d.getInt(at + 2), bytes = d.getInt(at + 10), nameLength = d.get(at + 32) & 255;
++            final boolean folder = (d.get(at + 25) & 2) != 0;
++            final boolean self = nameLength == 1 && d.get(at + 33) < 2;
++            String name = new String(d.array(), at + 33, nameLength, StandardCharsets.ISO_8859_1).toUpperCase(Locale.ROOT);
++            at += length;
++            if (self) continue;
++            final int version = name.indexOf(';');
++            if (version >= 0) name = name.substring(0, version);
++            if (folder) {
++                directory(base, start, bytes, path + name + "/", root, depth + 1);
++            } else if (root && (name.equals("DATA.CVM") || name.equals("BTL.CVM"))) {
++                volume((long) start * SECTOR + 0x1800, "", false);
++            } else if (!root) {
++                list.append(path).append(name).append('\t').append(bytes).append('\n');
++                if (hits < MAX_HITS && bytes > 0 && bytes <= MAX_FILE) {
++                    final byte[] data = read(base + (long) start * SECTOR, bytes).array();
++                    if (normalize(data).contains(phrase)) {
++                        zip.putNextEntry(new ZipEntry(path + name));
++                        zip.write(data);
++                        zip.closeEntry();
++                        hits++;
++                    }
++                }
++            }
++        }
++    }
++
++    /** Membuka zip terjemahan ke folder pengganti. Mengembalikan jumlah file. */
++    static int install(Context c, InputStream in) throws IOException {
++        final File dir = overrideDir(c);
++        final String inside = dir.getCanonicalPath() + File.separator;
++        int count = 0;
++        try (ZipInputStream zip = new ZipInputStream(in)) {
++            final byte[] buffer = new byte[65536];
++            for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
++                if (e.isDirectory() || e.getName().equals("daftar.txt")) continue;
++                final File file = new File(dir, e.getName().toUpperCase(Locale.ROOT));
++                if (!file.getCanonicalPath().startsWith(inside)) throw new IOException("Isi zip tidak aman");
++                file.getParentFile().mkdirs();
++                try (FileOutputStream out = new FileOutputStream(file)) {
++                    for (int n; (n = zip.read(buffer)) > 0; ) out.write(buffer, 0, n);
++                }
++                count++;
++            }
++        }
++        return count;
++    }
++
++    static void delete(File file) {
++        final File[] children = file.listFiles();
++        if (children != null) for (File child : children) delete(child);
++        file.delete();
++    }
++}
 diff --git a/android/app/src/main/res/drawable-nodpi/p4_bg.webp b/android/app/src/main/res/drawable-nodpi/p4_bg.webp
 new file mode 100644
 index 0000000000000000000000000000000000000000..b32b63b659cd8026349cf486444d308a7e717fa3
