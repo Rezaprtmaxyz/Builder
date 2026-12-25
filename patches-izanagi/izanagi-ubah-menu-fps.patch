@@ -1,5 +1,18 @@
+diff --git a/android/app/src/main/java/org/p4pc/game/LogBundle.java b/android/app/src/main/java/org/p4pc/game/LogBundle.java
+index 48845ee..7633be1 100644
+--- a/android/app/src/main/java/org/p4pc/game/LogBundle.java
++++ b/android/app/src/main/java/org/p4pc/game/LogBundle.java
+@@ -23,7 +23,7 @@ import java.util.zip.ZipOutputStream;
+  */
+ final class LogBundle {
+     /** The files of the files directory that are logs, in the order they are written. */
+-    static final String[] LOGS = {"boot.log", "boot.prev.log", "boot.unclean.log", "p4pc-crash.log"};
++    static final String[] LOGS = {"boot.log", "boot.prev.log", "boot.unclean.log", "p4pc-crash.log", "gpu.csv"};
+ 
+     private LogBundle() {}
+ 
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Activity.java b/android/app/src/main/java/org/p4pc/game/P4Activity.java
-index 3699f13..1e72e45 100644
+index 3699f13..27b7a30 100644
 --- a/android/app/src/main/java/org/p4pc/game/P4Activity.java
 +++ b/android/app/src/main/java/org/p4pc/game/P4Activity.java
 @@ -1,5 +1,9 @@
@@ -88,10 +101,13 @@ index 3699f13..1e72e45 100644
          if (padDevices != null) {
              padDevices.unregisterInputDeviceListener(padDeviceListener);
              padDevices = null;
-@@ -306,6 +354,11 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
+@@ -306,6 +354,14 @@ public class P4Activity extends SDLActivity implements InputManager.InputDeviceL
          nativeSetEnv("P4PC_SAVE_DIR", saves.getPath());
          nativeSetEnv("P4PC_LOG_FILE", new File(files, "boot.log").getPath());
          nativeSetEnv("P4PC_LOGCAT", "1"); // the log goes to logcat as well, unless a test launch says env0=P4PC_LOGCAT=0
++        if (getSharedPreferences("kontrol", MODE_PRIVATE).getBoolean("profil", false)) { // waktu GPU per tahap ke gpu.csv
++            nativeSetEnv("P4PC_GPU_TRACE", new File(files, "gpu.csv").getPath());
++        }
 +        if (getSharedPreferences("kontrol", MODE_PRIVATE).getBoolean("performa", false)) {
 +            nativeSetEnv("P4PC_GS_BLEND", "0");         // blending biasa, bukan emulasi GS per pixel
 +            nativeSetEnv("P4PC_IM2D_EXACT", "0");       // sprite 2D tanpa shader "exact cells"
@@ -101,10 +117,10 @@ index 3699f13..1e72e45 100644
              final android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
              final long code = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Launcher.java b/android/app/src/main/java/org/p4pc/game/P4Launcher.java
-index 8480ff5..4e49443 100644
+index 8480ff5..8e6fbc8 100644
 --- a/android/app/src/main/java/org/p4pc/game/P4Launcher.java
 +++ b/android/app/src/main/java/org/p4pc/game/P4Launcher.java
-@@ -56,24 +56,29 @@ public class P4Launcher extends Activity {
+@@ -56,24 +56,38 @@ public class P4Launcher extends Activity {
          status = new TextView(this);
          status.setPadding(0, 32, 0, 32);
          col.addView(status);
@@ -134,10 +150,19 @@ index 8480ff5..4e49443 100644
 +        logButton.setText("Ekspor log (buat cek FPS drop)");
 +        logButton.setOnClickListener(v -> exportLogs());
 +        col.addView(logButton);
++        final Button gpuButton = new Button(this);
++        final android.content.SharedPreferences kontrol = getSharedPreferences("kontrol", MODE_PRIVATE);
++        gpuButton.setText("Rekam GPU: " + (kontrol.getBoolean("profil", false) ? "ON" : "OFF"));
++        gpuButton.setOnClickListener(v -> {
++            final boolean on = !kontrol.getBoolean("profil", false);
++            kontrol.edit().putBoolean("profil", on).apply();
++            gpuButton.setText("Rekam GPU: " + (on ? "ON" : "OFF"));
++        });
++        col.addView(gpuButton);
          reportInfo = new TextView(this);
          reportInfo.setVisibility(View.GONE);
          col.addView(reportInfo);
-@@ -87,7 +92,31 @@ public class P4Launcher extends Activity {
+@@ -87,7 +101,31 @@ public class P4Launcher extends Activity {
          scroll.setFillViewport(true);
          scroll.addView(col);
          P4Theme.apply(scroll);
