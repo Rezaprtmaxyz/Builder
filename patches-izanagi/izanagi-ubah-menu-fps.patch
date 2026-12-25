@@ -80,10 +80,10 @@ index 3699f13..72210b5 100644
              padDevices.unregisterInputDeviceListener(padDeviceListener);
              padDevices = null;
 diff --git a/android/app/src/main/java/org/p4pc/game/P4Launcher.java b/android/app/src/main/java/org/p4pc/game/P4Launcher.java
-index 8480ff5..d2cd72e 100644
+index 8480ff5..4e49443 100644
 --- a/android/app/src/main/java/org/p4pc/game/P4Launcher.java
 +++ b/android/app/src/main/java/org/p4pc/game/P4Launcher.java
-@@ -56,19 +56,20 @@ public class P4Launcher extends Activity {
+@@ -56,24 +56,29 @@ public class P4Launcher extends Activity {
          status = new TextView(this);
          status.setPadding(0, 32, 0, 32);
          col.addView(status);
@@ -107,7 +107,16 @@ index 8480ff5..d2cd72e 100644
          col.addView(touchPadHelp);
          final Button cardsButton = new Button(this);
          cardsButton.setText("Memory card: pilih, impor, ekspor");
-@@ -87,7 +88,31 @@ public class P4Launcher extends Activity {
+         cardsButton.setOnClickListener(v -> startActivity(new Intent(this, P4CardsActivity.class)));
+         col.addView(cardsButton);
++        final Button logButton = new Button(this);
++        logButton.setText("Ekspor log (buat cek FPS drop)");
++        logButton.setOnClickListener(v -> exportLogs());
++        col.addView(logButton);
+         reportInfo = new TextView(this);
+         reportInfo.setVisibility(View.GONE);
+         col.addView(reportInfo);
+@@ -87,7 +92,31 @@ public class P4Launcher extends Activity {
          scroll.setFillViewport(true);
          scroll.addView(col);
          P4Theme.apply(scroll);
