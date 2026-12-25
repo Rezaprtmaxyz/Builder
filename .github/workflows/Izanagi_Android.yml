@@ -48,6 +48,29 @@ jobs:
       - name: Work directories
         run: sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/ci/ccache /mnt/ci/android-cache
 
+      - name: Cache source downloads
+        uses: actions/cache@v4
+        with:
+          path: /mnt/ci/android-cache/dl
+          key: android-dl-${{ hashFiles('izanagi/ci/android/build_deps.sh') }}
+
+      # Download SDL3 lewat API GitHub (pakai token), karena link release langsung bisa ditolak 403.
+      - name: Download SDL3 source
+        working-directory: izanagi
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="$(sed -n 's/^SDL_VER=//p' ci/android/build_deps.sh)"
+          DL=/mnt/ci/android-cache/dl
+          sudo install -d -o "$(id -u)" -g "$(id -g)" "$DL"
+          if [ ! -f "$DL/SDL3-$VER.tar.gz" ]; then
+            for i in 1 2 3 4 5; do
+              gh release download "release-$VER" -R libsdl-org/SDL -p "SDL3-$VER.tar.gz" -D "$DL" --clobber && break
+              sleep 30
+            done
+          fi
+          test -s "$DL/SDL3-$VER.tar.gz"
+
       - name: Restore ccache
         uses: actions/cache/restore@v4
         with:
