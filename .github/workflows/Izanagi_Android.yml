@@ -83,8 +83,9 @@ jobs:
           test -f "$KS"
           # Runner tidak punya Android SDK, jadi apksigner diambil dari paket Ubuntu.
           sudo apt-get update -qq
-          sudo apt-get install -y -qq apksigner
+          sudo apt-get install -y -qq default-jre-headless apksigner
           APKSIGNER=apksigner
+          java -version
           "$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out "$APK_OUT" "$APK_IN"
           "$APKSIGNER" verify --print-certs "$APK_OUT"
           ls -l dist
