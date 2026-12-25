@@ -283,7 +283,7 @@ index 0000000..9425130
 +    }
 +}
 diff --git a/android/app/src/main/java/org/p4pc/game/PadOverlay.java b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
-index d6221f2..bc2e636 100644
+index d6221f2..0063ead 100644
 --- a/android/app/src/main/java/org/p4pc/game/PadOverlay.java
 +++ b/android/app/src/main/java/org/p4pc/game/PadOverlay.java
 @@ -1,9 +1,6 @@
@@ -296,15 +296,32 @@ index d6221f2..bc2e636 100644
  import android.content.Context;
  import android.app.Activity;
  import android.graphics.Canvas;
-@@ -273,6 +270,7 @@ final class PadOverlay extends View {
+@@ -211,6 +208,8 @@ final class PadOverlay extends View {
+         return super.onApplyWindowInsets(insets);
+     }
+ 
++    private String layoutKey = "";
++
+     private void layoutPad(WindowInsets insets) {
+         final int w = getWidth(), h = getHeight();
+         if (w <= 0 || h <= 0) return;
+@@ -273,7 +272,14 @@ final class PadOverlay extends View {
          }
          for (int i = START; i < COUNT; i++) setRect(rect[i], PadCustomization.START + i - START);
          setRect(stickToggle, PadCustomization.TOGGLE);
-+        noteStick("screen layout changed");
-         releaseStick();
+-        releaseStick();
++        // Layout dihitung ulang tiap ada view lain berubah (mis. teks FPS tiap detik); analog cuma dilepas kalau ukuran layarnya benar-benar berubah.
++        final String key = w + "," + h + "," + root.getWidth() + "," + root.getHeight() + "," + viewPos[0] + "," + viewPos[1] + ","
++                + rootPos[0] + "," + rootPos[1] + "," + left + "," + top + "," + right + "," + bottom;
++        if (!key.equals(layoutKey)) {
++            layoutKey = key;
++            noteStick("screen layout changed");
++            releaseStick();
++        }
          updateGestureExclusion();
          invalidate();
-@@ -305,11 +303,12 @@ final class PadOverlay extends View {
+     }
+@@ -305,11 +311,12 @@ final class PadOverlay extends View {
      @Override
      protected void onVisibilityChanged(View changed, int visibility) {
          super.onVisibilityChanged(changed, visibility);
@@ -318,7 +335,7 @@ index d6221f2..bc2e636 100644
          releaseStick();
          cancelChord();
          super.onDetachedFromWindow();
-@@ -344,6 +343,11 @@ final class PadOverlay extends View {
+@@ -344,6 +351,11 @@ final class PadOverlay extends View {
          P4Activity.nativeTouchStick(x, y);
      }
  
@@ -330,7 +347,7 @@ index d6221f2..bc2e636 100644
      private void releaseStick() {
          stickId = -1;
          sendStick(0f, 0f);
-@@ -459,6 +463,7 @@ final class PadOverlay extends View {
+@@ -459,6 +471,7 @@ final class PadOverlay extends View {
  
      void loadCustomization(String value) {
          adopt(value);
@@ -338,7 +355,7 @@ index d6221f2..bc2e636 100644
          releaseStick();
          updateGestureExclusion();
          if (editing) updateSelection();
-@@ -585,8 +590,7 @@ final class PadOverlay extends View {
+@@ -585,8 +598,7 @@ final class PadOverlay extends View {
      private boolean onControl(float x, float y) {
          if (getVisibility() != View.VISIBLE) return false;
          if (moving) return true;
@@ -348,7 +365,7 @@ index d6221f2..bc2e636 100644
          return hit(x, y) != 0 || (showStick() && !custom.hidden[PadCustomization.STICK] && contains(PadCustomization.STICK, x, y)) ||
                  (drawn(PadCustomization.TOGGLE) && contains(PadCustomization.TOGGLE, x, y));
      }
-@@ -625,20 +629,12 @@ final class PadOverlay extends View {
+@@ -625,20 +637,12 @@ final class PadOverlay extends View {
      public boolean onTouchEvent(MotionEvent e) {
          if (!editing) {
              if (moving) return arrange(e);
@@ -359,21 +376,21 @@ index d6221f2..bc2e636 100644
 -                touchMode = !touchMode;
 -                swallow = true;
 -                invalidate();
+-                return true;
+-            }
+-            if (swallow) {
+-                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) swallow = false;
 +            if (swallow) { // sisa sentuhan dari tombol SELESAI
 +                final int act = e.getActionMasked();
 +                if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) swallow = false;
                  return true;
              }
--            if (swallow) {
--                if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) swallow = false;
--                return true;
--            }
 -            return touchMode ? gesture(e) : play(e);
 +            return controlsOn ? play(e) : gesture(e);
          }
          final int action = e.getActionMasked();
          final int index = e.getActionIndex();
-@@ -702,7 +698,7 @@ final class PadOverlay extends View {
+@@ -702,7 +706,7 @@ final class PadOverlay extends View {
      }
  
      /** Menu/dialog: controls hidden; swipe = arrows, tap = confirm, two fingers = back. */
@@ -382,7 +399,7 @@ index d6221f2..bc2e636 100644
      private float startX, startY;
  
      private boolean gesture(MotionEvent e) {
-@@ -742,7 +738,7 @@ final class PadOverlay extends View {
+@@ -742,7 +746,7 @@ final class PadOverlay extends View {
      // ---- menu tombol Back: on/off, opacity, posisi bebas ----
      private static final int STICK_AT = 8; // 0..7 = baris PLAY, 8 = analog
      private final float[][] pos = new float[STICK_AT + 1][2]; // pecahan lebar/tinggi layar; negatif = posisi bawaan
@@ -391,7 +408,7 @@ index d6221f2..bc2e636 100644
      private float opacity = 1f, grabX, grabY;
      private int grabbed = -1;
  
-@@ -750,7 +746,7 @@ final class PadOverlay extends View {
+@@ -750,7 +754,7 @@ final class PadOverlay extends View {
  
      private void loadControls() {
          final SharedPreferences p = prefs();
@@ -400,7 +417,7 @@ index d6221f2..bc2e636 100644
          opacity = p.getFloat("opacity", 1f);
          for (int i = 0; i <= STICK_AT; i++) {
              pos[i][0] = p.getFloat("x" + i, -1f);
-@@ -759,7 +755,7 @@ final class PadOverlay extends View {
+@@ -759,7 +763,7 @@ final class PadOverlay extends View {
      }
  
      private void saveControls() {
@@ -409,7 +426,7 @@ index d6221f2..bc2e636 100644
          for (int i = 0; i <= STICK_AT; i++) ed.putFloat("x" + i, pos[i][0]).putFloat("y" + i, pos[i][1]);
          ed.apply();
      }
-@@ -806,60 +802,54 @@ final class PadOverlay extends View {
+@@ -806,60 +810,54 @@ final class PadOverlay extends View {
          return true;
      }
  
@@ -506,7 +523,7 @@ index d6221f2..bc2e636 100644
      }
  
      // gameplay layout, in units of a 720px-high screen: anchor, x from anchor, y, radius, icon
-@@ -891,8 +881,12 @@ final class PadOverlay extends View {
+@@ -891,8 +889,12 @@ final class PadOverlay extends View {
          final int lifted = a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP ? index : -1;
          if ((a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) && stickId < 0
                  && Math.hypot(e.getX(index) - sx, e.getY(index) - sy) < sr * 1.3f) stickId = e.getPointerId(index);
@@ -519,7 +536,7 @@ index d6221f2..bc2e636 100644
              if (a == MotionEvent.ACTION_CANCEL || s < 0 || s == lifted) { releaseStick(); stickKnobX = stickKnobY = 0; }
              else {
                  float dx = (e.getX(s) - sx) / sr, dy = (e.getY(s) - sy) / sr;
-@@ -1022,8 +1016,8 @@ final class PadOverlay extends View {
+@@ -1022,8 +1024,8 @@ final class PadOverlay extends View {
          line.setColor(YELLOW);
          if (!editing) {
              if (!controlsOn && !moving) return;
