@@ -1,8 +1,8 @@
 diff --git a/android/app/build.gradle b/android/app/build.gradle
-index 424d396..6985348 100644
+index 424d396..1917250 100644
 --- a/android/app/build.gradle
 +++ b/android/app/build.gradle
-@@ -23,7 +23,7 @@ android {
+@@ -23,14 +23,14 @@ android {
  	}
  
  	defaultConfig {
@@ -11,11 +11,19 @@ index 424d396..6985348 100644
  		minSdk = 28
  		targetSdk = 37
  		versionCode = 21
+ 		versionName = "0.2.1"
+ 
+ 		ndk {
+-			abiFilters "arm64-v8a", "x86_64"
++			abiFilters "arm64-v8a"
+ 		}
+ 	}
+ 
 diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
-index 29949e0..bf36f7a 100644
+index 29949e0..5891e53 100644
 --- a/android/app/src/main/AndroidManifest.xml
 +++ b/android/app/src/main/AndroidManifest.xml
-@@ -92,8 +92,8 @@
+@@ -92,11 +92,12 @@
           The requestLegacyExternalStorage parameter only has an effect when running on Android <= 10
      -->
      <application android:name=".Vita3KApplication"
@@ -26,6 +34,31 @@ index 29949e0..bf36f7a 100644
          android:allowBackup="true"
          android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
          android:hardwareAccelerated="true"
++        android:networkSecurityConfig="@xml/network_security_config"
+         android:appCategory="game"
+         android:isGame="true"
+         android:hasFragileUserData="true"
+@@ -119,6 +120,7 @@
+ 
+         <!-- SDL game rendering activity -->
+         <activity android:name=".Emulator"
++            android:enableOnBackInvokedCallback="false"
+             android:alwaysRetainTaskState="true"
+             android:launchMode="singleTop"
+             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+diff --git a/android/app/src/main/java/org/vita3k/emulator/Emulator.java b/android/app/src/main/java/org/vita3k/emulator/Emulator.java
+index 32a2888..86f8bf6 100644
+--- a/android/app/src/main/java/org/vita3k/emulator/Emulator.java
++++ b/android/app/src/main/java/org/vita3k/emulator/Emulator.java
+@@ -1120,7 +1120,7 @@ public class Emulator extends SDLActivity
+         final boolean initialized = NativeLib.INSTANCE.init(storagePath);
+         if (!initialized) {
+             Log.e(TAG, "Failed to initialize native session for direct emulator launch");
+-            Toast.makeText(this, "Failed to initialize Vita3K.", Toast.LENGTH_LONG).show();
++            Toast.makeText(this, "Gagal memulai game.", Toast.LENGTH_LONG).show();
+         }
+         return initialized;
+     }
 diff --git a/android/app/src/main/java/org/vita3k/emulator/MainActivity.kt b/android/app/src/main/java/org/vita3k/emulator/MainActivity.kt
 index 47b20f0..3b3590a 100644
 --- a/android/app/src/main/java/org/vita3k/emulator/MainActivity.kt
@@ -76,12 +109,99 @@ index 47b20f0..3b3590a 100644
                  )
              }
          }
+diff --git a/android/app/src/main/java/org/vita3k/emulator/overlay/InputOverlay.java b/android/app/src/main/java/org/vita3k/emulator/overlay/InputOverlay.java
+index 51679da..1f4cd85 100644
+--- a/android/app/src/main/java/org/vita3k/emulator/overlay/InputOverlay.java
++++ b/android/app/src/main/java/org/vita3k/emulator/overlay/InputOverlay.java
+@@ -580,9 +580,6 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
+               R.drawable.button_start_pressed, ButtonType.BUTTON_START,
+               ControlId.start, OVERLAY_MASK_BASIC, layout, layoutBounds, mScale, mOpacity));
+ 
+-      overlayButtons.add(initializeOverlayButton(getContext(), R.drawable.button_ps,
+-            R.drawable.button_ps_pressed, ButtonType.BUTTON_PS,
+-            ControlId.guide, OVERLAY_MASK_BASIC, layout, layoutBounds, mScale, mOpacity));
+ 
+       overlayButtons.add(initializeOverlayButton(getContext(), R.drawable.button_select,
+               R.drawable.button_select_pressed, ButtonType.BUTTON_SELECT,
+diff --git a/android/app/src/main/java/org/vita3k/emulator/ui/FirmwareDownload.kt b/android/app/src/main/java/org/vita3k/emulator/ui/FirmwareDownload.kt
+new file mode 100644
+index 0000000..7f6fc28
+--- /dev/null
++++ b/android/app/src/main/java/org/vita3k/emulator/ui/FirmwareDownload.kt
+@@ -0,0 +1,67 @@
++package org.vita3k.emulator.ui
++
++import java.io.File
++import java.io.IOException
++import java.net.HttpURLConnection
++import java.net.URL
++import java.security.MessageDigest
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.withContext
++import kotlin.coroutines.coroutineContext
++
++internal const val MAIN_FIRMWARE_URL =
++    "http://dus01.psv.update.playstation.net/update/psv/image/2022_0209/rel_f2c7b12fe85496ec88a0391b514d6e3b/PSVUPDAT.PUP"
++internal const val MAIN_FIRMWARE_MD5 = "f2c7b12fe85496ec88a0391b514d6e3b"
++
++/** Downloads [address] into [target], following redirects, and verifies the file. */
++internal suspend fun download(
++    address: String,
++    target: File,
++    md5: String? = null,
++    onProgress: (Int) -> Unit
++) = withContext(Dispatchers.IO) {
++    var url = URL(address)
++    var redirects = 0
++    var connection: HttpURLConnection
++    while (true) {
++        connection = url.openConnection() as HttpURLConnection
++        connection.instanceFollowRedirects = false
++        connection.connectTimeout = 15000
++        connection.readTimeout = 30000
++        val code = connection.responseCode
++        if (code !in 300..399) {
++            if (code != 200) throw IOException("Server menjawab $code")
++            break
++        }
++        val next = connection.getHeaderField("Location") ?: throw IOException("Link rusak")
++        connection.disconnect()
++        url = URL(url, next)
++        if (++redirects > 5) throw IOException("Terlalu banyak redirect")
++    }
++
++    try {
++        val total = connection.contentLengthLong
++        val digest = MessageDigest.getInstance("MD5")
++        var done = 0L
++        connection.inputStream.use { input ->
++            target.outputStream().use { output ->
++                val buffer = ByteArray(64 * 1024)
++                while (true) {
++                    coroutineContext.ensureActive()
++                    val read = input.read(buffer)
++                    if (read < 0) break
++                    output.write(buffer, 0, read)
++                    digest.update(buffer, 0, read)
++                    done += read
++                    if (total > 0) onProgress((done * 100 / total).toInt())
++                }
++            }
++        }
++        if (total > 0 && done != total) throw IOException("Download terputus")
++        val actual = digest.digest().joinToString("") { "%02x".format(it) }
++        if (md5 != null && actual != md5) throw IOException("File rusak, coba lagi")
++    } finally {
++        connection.disconnect()
++    }
++}
 diff --git a/android/app/src/main/java/org/vita3k/emulator/ui/P4GScreen.kt b/android/app/src/main/java/org/vita3k/emulator/ui/P4GScreen.kt
 new file mode 100644
-index 0000000..7f006ee
+index 0000000..6246ec5
 --- /dev/null
 +++ b/android/app/src/main/java/org/vita3k/emulator/ui/P4GScreen.kt
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,161 @@
 +package org.vita3k.emulator.ui
 +
 +import androidx.compose.foundation.Image
@@ -99,6 +219,7 @@ index 0000000..7f006ee
 +import androidx.compose.ui.graphics.Color
 +import androidx.compose.ui.layout.ContentScale
 +import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.LocalView
 +import androidx.compose.ui.res.painterResource
 +import androidx.compose.ui.text.font.FontStyle
 +import androidx.compose.ui.text.font.FontWeight
@@ -106,6 +227,11 @@ index 0000000..7f006ee
 +import androidx.compose.ui.unit.sp
 +import org.vita3k.emulator.R
 +import org.vita3k.emulator.data.AppInfo
++import org.vita3k.emulator.ui.viewmodel.InstallResultStatus
++import java.io.File
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.launch
 +import org.vita3k.emulator.ui.screens.InstallProgressDialog
 +import org.vita3k.emulator.ui.screens.InstallResultDialog
 +import org.vita3k.emulator.ui.screens.LicenseSourceDialog
@@ -124,8 +250,12 @@ index 0000000..7f006ee
 +    onPlay: (AppInfo) -> Unit
 +) {
 +    val context = LocalContext.current
++    val view = LocalView.current
++    val scope = rememberCoroutineScope()
++    var busy by remember { mutableStateOf(false) }
++    var status by remember { mutableStateOf<String?>(null) }
 +    val game = apps.apps.firstOrNull { it.titleId in P4G_TITLE_IDS }
-+    val firmwareReady = apps.firmwareInstallState.hasRequiredComponents
++    val firmwareReady = apps.firmwareInstallState.hasMainFirmware
 +
 +    LaunchedEffect(install.completedInstallToken) {
 +        if (install.completedInstallToken != 0L) apps.reloadAppsList()
@@ -156,8 +286,46 @@ index 0000000..7f006ee
 +                }
 +            }
 +        }
-+        MenuButton("Tambah File Firmware (PUP)", apps.initialized) {
-+            onPickFile(setOf(".pup")) { path -> path?.let(install::installFirmware) }
++        if (!firmwareReady) {
++            MenuButton("Download Firmware", apps.initialized && !busy) {
++                busy = true
++                view.keepScreenOn = true
++                scope.launch {
++                    val state = apps.firmwareInstallState
++                    val files = buildList {
++                        if (!state.hasMainFirmware) {
++                            add(Triple("firmware", MAIN_FIRMWARE_URL, MAIN_FIRMWARE_MD5))
++                        }
++                    }
++                    try {
++                        for ((name, url, md5) in files) {
++                            val file = File(context.cacheDir, "$name.PUP")
++                            try {
++                                status = "Mengunduh $name..."
++                                download(url, file, md5) { status = "Mengunduh $name... $it%" }
++                                status = "Memasang $name..."
++                                val before = install.completedInstallToken
++                                install.installFirmware(file.path)
++                                snapshotFlow { install.completedInstallToken }.first { it != before }
++                                // On failure the dialog stays up to show why.
++                                if (install.installResult?.status != InstallResultStatus.SUCCESS) break
++                                install.confirmInstallResult(emptyList())
++                            } finally {
++                                file.delete()
++                            }
++                        }
++                        status = null
++                    } catch (e: CancellationException) {
++                        throw e
++                    } catch (e: Exception) {
++                        status = "Gagal: ${e.message}"
++                    } finally {
++                        busy = false
++                        view.keepScreenOn = false
++                    }
++                }
++            }
++            status?.let { Text(it, color = Ink) }
 +        }
 +    }
 +
@@ -195,6 +363,205 @@ index 0000000..7f006ee
 +        Text(label, fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
 +    }
 +}
+diff --git a/android/app/src/main/java/org/vita3k/emulator/ui/screens/emulation/EmulationPauseMenu.kt b/android/app/src/main/java/org/vita3k/emulator/ui/screens/emulation/EmulationPauseMenu.kt
+index bbc5971..68fa895 100644
+--- a/android/app/src/main/java/org/vita3k/emulator/ui/screens/emulation/EmulationPauseMenu.kt
++++ b/android/app/src/main/java/org/vita3k/emulator/ui/screens/emulation/EmulationPauseMenu.kt
+@@ -108,13 +108,7 @@ object EmulationPauseMenuHost {
+     ) {
+         composeView.setContent {
+             Vita3KTheme {
+-                EmulationPauseMenu(
+-                    activity = activity,
+-                    sessionViewModel = sessionViewModel,
+-                    settingsViewModel = settingsViewModel,
+-                    globalSettingsViewModel = globalSettingsViewModel,
+-                    hostView = composeView
+-                )
++                GameMenu(activity, sessionViewModel, settingsViewModel, composeView)
+             }
+         }
+     }
+diff --git a/android/app/src/main/java/org/vita3k/emulator/ui/screens/emulation/GameMenu.kt b/android/app/src/main/java/org/vita3k/emulator/ui/screens/emulation/GameMenu.kt
+new file mode 100644
+index 0000000..4535e73
+--- /dev/null
++++ b/android/app/src/main/java/org/vita3k/emulator/ui/screens/emulation/GameMenu.kt
+@@ -0,0 +1,161 @@
++package org.vita3k.emulator.ui.screens.emulation
++
++import android.view.View
++import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.interaction.MutableInteractionSource
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.platform.ComposeView
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import kotlin.math.roundToInt
++import org.vita3k.emulator.Emulator
++import org.vita3k.emulator.ui.components.OverlayEditorPalette
++import org.vita3k.emulator.ui.viewmodel.EmulationSessionViewModel
++import org.vita3k.emulator.ui.viewmodel.SettingsViewModel
++
++private val Yellow = Color(0xFFFFE100)
++private val Ink = Color(0xFF111111)
++
++@Composable
++internal fun GameMenu(
++    activity: Emulator,
++    session: EmulationSessionViewModel,
++    settings: SettingsViewModel,
++    hostView: ComposeView
++) {
++    val state = session.uiState
++    var askRestart by remember { mutableStateOf(false) }
++    var askExit by remember { mutableStateOf(false) }
++
++    LaunchedEffect(state.titleId, state.showMenu) {
++        if (state.titleId.isNotBlank() && state.showMenu && !settings.isLoaded(state.titleId)) {
++            settings.load(state.titleId)
++        }
++        if (!state.showMenu) {
++            askExit = false
++        }
++    }
++    SideEffect {
++        hostView.visibility =
++            if (state.showMenu || state.isEditingControls || askRestart) View.VISIBLE else View.GONE
++    }
++
++    if (state.isEditingControls) {
++        OverlayEditorPalette(
++            onDone = { session.finishControlsEditor(activity) },
++            onReset = { session.resetControlsLayout(activity) },
++            modifier = Modifier.fillMaxSize()
++        )
++    }
++
++    if (state.showMenu) {
++        Box(
++            Modifier
++                .fillMaxSize()
++                .background(Color.Black.copy(alpha = 0.5f))
++                .clickable(remember { MutableInteractionSource() }, null) { session.closeMenu(activity) }
++        ) {
++            Column(
++                Modifier
++                    .align(Alignment.CenterEnd)
++                    .fillMaxHeight()
++                    .widthIn(max = 340.dp)
++                    .background(Yellow)
++                    .clickable(remember { MutableInteractionSource() }, null) {}
++                    .verticalScroll(rememberScrollState())
++                    .padding(20.dp),
++                verticalArrangement = Arrangement.spacedBy(10.dp)
++            ) {
++                Text("MENU", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Black)
++                Option("Lanjut main") { session.closeMenu(activity) }
++
++                Row(verticalAlignment = Alignment.CenterVertically) {
++                    Text("Kontrol virtual", color = Ink, modifier = Modifier.weight(1f))
++                    Switch(
++                        checked = state.controlsVisible,
++                        onCheckedChange = { session.setControlsVisible(activity, it) }
++                    )
++                }
++                Option("Atur posisi tombol") { session.startControlsEditor(activity) }
++
++                Text("Transparansi tombol: ${state.overlayOpacity}%", color = Ink)
++                Slider(
++                    value = state.overlayOpacity.toFloat(),
++                    onValueChange = { session.setOverlayOpacity(activity, it.roundToInt()) },
++                    valueRange = 20f..100f
++                )
++                Text("Ukuran tombol: ${state.overlayScale}%", color = Ink)
++                Slider(
++                    value = state.overlayScale.toFloat(),
++                    onValueChange = { session.setOverlayScale(activity, it.roundToInt()) },
++                    valueRange = 50f..150f
++                )
++
++                Text("Resolusi", color = Ink)
++                val ready = settings.isLoaded(state.titleId) && !settings.saving
++                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                    listOf("544p" to 1.0f, "816p" to 1.5f).forEach { (label, scale) ->
++                        val selected = ready && settings.config.resolutionMultiplier == scale
++                        Option(if (selected) "> $label" else label, Modifier.weight(1f), ready) {
++                            if (!selected) {
++                                settings.update { resolutionMultiplier = scale }
++                                settings.save(forceCustomConfig = true) { changed ->
++                                    askRestart = changed.isNotEmpty()
++                                }
++                            }
++                        }
++                    }
++                }
++                settings.operationResult?.let { Text(it.message, color = Ink) }
++
++                Option(if (askExit) "Tekan lagi untuk keluar" else "Keluar game") {
++                    if (askExit) session.confirmExit(activity) else askExit = true
++                }
++            }
++        }
++    }
++
++    if (askRestart) {
++        AlertDialog(
++            onDismissRequest = { askRestart = false },
++            title = { Text("Ulang game?") },
++            text = { Text("Resolusi baru dipakai setelah game diulang. Progres yang belum di-save akan hilang.") },
++            confirmButton = {
++                TextButton(onClick = {
++                    askRestart = false
++                    session.closeMenu(activity)
++                    activity.restartApp(state.titleId, "", "")
++                }) { Text("Ulang sekarang") }
++            },
++            dismissButton = { TextButton(onClick = { askRestart = false }) { Text("Nanti") } }
++        )
++    }
++}
++
++@Composable
++private fun Option(
++    label: String,
++    modifier: Modifier = Modifier.fillMaxWidth(),
++    enabled: Boolean = true,
++    onClick: () -> Unit
++) {
++    Button(
++        onClick = onClick,
++        enabled = enabled,
++        modifier = modifier.height(48.dp),
++        shape = RoundedCornerShape(6.dp),
++        colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Yellow)
++    ) {
++        Text(label, fontWeight = FontWeight.Bold)
++    }
++}
+diff --git a/android/app/src/main/java/org/vita3k/emulator/ui/viewmodel/EmulationSessionViewModel.kt b/android/app/src/main/java/org/vita3k/emulator/ui/viewmodel/EmulationSessionViewModel.kt
+index c13cbcb..89ef938 100644
+--- a/android/app/src/main/java/org/vita3k/emulator/ui/viewmodel/EmulationSessionViewModel.kt
++++ b/android/app/src/main/java/org/vita3k/emulator/ui/viewmodel/EmulationSessionViewModel.kt
+@@ -98,7 +98,7 @@ class EmulationSessionViewModel(application: Application) : AndroidViewModel(app
+                 true
+             }
+             else -> {
+-                openMenu(emulator, pauseGame = false)
++                openMenu(emulator, pauseGame = true)
+                 true
+             }
+         }
 diff --git a/android/app/src/main/res/drawable-nodpi/cover.jpg b/android/app/src/main/res/drawable-nodpi/cover.jpg
 new file mode 100644
 index 0000000000000000000000000000000000000000..957c1e4771f493897a065d754f35c69dcb7a7400
@@ -3761,3 +4128,88 @@ index 4e61375..a2576ec 100644
      <string name="settings_emulator_check_updates_check">Check</string>
      <string name="settings_emulator_check_updates_dont_check">Don\'t Check</string>
      <string name="settings_emulator_archive_log">Archive Log</string>
+diff --git a/android/app/src/main/res/xml/network_security_config.xml b/android/app/src/main/res/xml/network_security_config.xml
+new file mode 100644
+index 0000000..93bdf8e
+--- /dev/null
++++ b/android/app/src/main/res/xml/network_security_config.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<network-security-config>
++    <!-- Sony's update server only serves plain HTTP -->
++    <domain-config cleartextTrafficPermitted="true">
++        <domain includeSubdomains="true">playstation.net</domain>
++    </domain-config>
++</network-security-config>
+diff --git a/vita3k/app/src/app_init.cpp b/vita3k/app/src/app_init.cpp
+index ba167ed..c486648 100644
+--- a/vita3k/app/src/app_init.cpp
++++ b/vita3k/app/src/app_init.cpp
+@@ -649,7 +649,7 @@ void apply_renderer_config(EmuEnvState &emuenv) {
+     r.sys_lang = cc.sys_lang;
+     r.sys_button = cc.sys_button;
+ 
+-    r.show_compile_shaders = emuenv.cfg.show_compile_shaders;
++    r.show_compile_shaders = false;
+     app::sync_perf_overlay_config(emuenv);
+ 
+     // overlay input callbacks
+@@ -674,35 +674,7 @@ void apply_renderer_config(EmuEnvState &emuenv) {
+             return state;
+         });
+ 
+-    emuenv.np.trophy_state.add_trophy_unlock_callback([&emuenv](NpTrophyUnlockCallbackData &data) {
+-        if (!emuenv.overlay_manager)
+-            return;
+-        auto notif = emuenv.overlay_manager->get<overlay::trophy_notification>();
+-        if (!notif)
+-            notif = emuenv.overlay_manager->create<overlay::trophy_notification>();
+-
+-        std::vector<uint8_t> grade_icon_buf;
+-        const char *grade_name = nullptr;
+-        switch (data.trophy_kind) {
+-        case np::trophy::SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_PLATINUM: grade_name = "platinum"; break;
+-        case np::trophy::SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_GOLD: grade_name = "gold"; break;
+-        case np::trophy::SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_SILVER: grade_name = "silver"; break;
+-        case np::trophy::SceNpTrophyGrade::SCE_NP_TROPHY_GRADE_BRONZE: grade_name = "bronze"; break;
+-        default: break;
+-        }
+-        if (grade_name) {
+-            const auto icon_path = emuenv.static_assets_path / "icons" / (std::string(grade_name) + ".png");
+-            std::ifstream file(icon_path.c_str(), std::ios::binary | std::ios::ate);
+-            if (file) {
+-                const auto size = file.tellg();
+-                file.seekg(0);
+-                grade_icon_buf.resize(static_cast<size_t>(size));
+-                file.read(reinterpret_cast<char *>(grade_icon_buf.data()), size);
+-            }
+-        }
+-
+-        notif->enqueue(data.trophy_name, data.icon_buf, grade_icon_buf);
+-    });
++    // No trophy popups: trophies are still recorded, just not shown.
+ }
+ 
+ void apply_runtime_settings(EmuEnvState &emuenv) {
+@@ -731,7 +703,7 @@ void apply_runtime_settings(EmuEnvState &emuenv) {
+     r.sys_date_format = cc.sys_date_format;
+     r.sys_lang = cc.sys_lang;
+     r.sys_button = cc.sys_button;
+-    r.show_compile_shaders = emuenv.cfg.show_compile_shaders;
++    r.show_compile_shaders = false;
+     app::sync_perf_overlay_config(emuenv);
+ }
+ 
+diff --git a/vita3k/renderer/src/batch.cpp b/vita3k/renderer/src/batch.cpp
+index 8e90703..488d7bf 100644
+--- a/vita3k/renderer/src/batch.cpp
++++ b/vita3k/renderer/src/batch.cpp
+@@ -318,7 +318,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState
+                 // Show each stage from its start and once it ends, otherwise about once a frame:
+                 // fast GPUs go through the whole cache in a few frames
+                 if (progress_overlay && (stage_changed || done == stage_total || now - last_overlay_update >= std::chrono::milliseconds(16))) {
+-                    progress_overlay->set_progress(stage == Stage::Loading ? overlay::shader_precompile_progress::stage::loading : overlay::shader_precompile_progress::stage::compiling, done, stage_total);
++                    progress_overlay->set_background_only();
+                     state.render_frame(display, gxm, mem);
+                     state.swap_window();
+                     // after the swap: with v-sync it waits for the next retrace, which must not count as work
