@@ -47,10 +47,93 @@ index 29949e0..5891e53 100644
              android:launchMode="singleTop"
              android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
 diff --git a/android/app/src/main/java/org/vita3k/emulator/Emulator.java b/android/app/src/main/java/org/vita3k/emulator/Emulator.java
-index 32a2888..86f8bf6 100644
+index 32a2888..956625c 100644
 --- a/android/app/src/main/java/org/vita3k/emulator/Emulator.java
 +++ b/android/app/src/main/java/org/vita3k/emulator/Emulator.java
-@@ -1120,7 +1120,7 @@ public class Emulator extends SDLActivity
+@@ -1,5 +1,7 @@
+ package org.vita3k.emulator;
+ 
++import android.view.ViewConfiguration;
++import android.view.MotionEvent;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.res.Configuration;
+@@ -631,6 +633,65 @@ public class Emulator extends SDLActivity
+         }, IME_RESTORE_DELAY_MS);
+     }
+ 
++    private boolean tapCandidate;
++    private float tapX;
++    private float tapY;
++
++    public boolean isTapToContinue() {
++        return getSharedPreferences("p4g", MODE_PRIVATE).getBoolean("tap_continue", true);
++    }
++
++    public void setTapToContinue(boolean enabled) {
++        getSharedPreferences("p4g", MODE_PRIVATE).edit().putBoolean("tap_continue", enabled).apply();
++    }
++
++    // Only watches the touch, the game still receives it as a normal Vita touch
++    @Override
++    public boolean dispatchTouchEvent(MotionEvent event) {
++        InputOverlay overlay = getmOverlay();
++        switch (event.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++                tapX = event.getX();
++                tapY = event.getY();
++                tapCandidate = overlay != null && sessionViewModel != null
++                        && !sessionViewModel.getUiState().getShowMenu()
++                        && !sessionViewModel.getUiState().isEditingControls()
++                        && !nativeKeyboardRequested
++                        && isTapToContinue()
++                        && !overlay.hitsControl((int) tapX, (int) tapY);
++                break;
++            case MotionEvent.ACTION_POINTER_DOWN:
++            case MotionEvent.ACTION_CANCEL:
++                tapCandidate = false;
++                break;
++            case MotionEvent.ACTION_UP:
++                float slop = ViewConfiguration.get(this).getScaledTouchSlop();
++                if (tapCandidate && event.getEventTime() - event.getDownTime() < 250
++                        && Math.hypot(event.getX() - tapX, event.getY() - tapY) < slop) {
++                    overlay.tapCross();
++                }
++                tapCandidate = false;
++                break;
++        }
++        return super.dispatchTouchEvent(event);
++    }
++
++    public void showGameKeyboard() {
++        runOnUiThread(() -> {
++            if (!nativeKeyboardRequested) {
++                Toast.makeText(this, "Game belum minta input teks.", Toast.LENGTH_SHORT).show();
++                return;
++            }
++            imeDismissedByUser = false;
++            // wait for the menu to close before asking for the keyboard
++            mLayout.postDelayed(() -> {
++                if (nativeKeyboardRequested && !imeVisible && !isFinishing()) {
++                    restoreVitaTextInput();
++                }
++            }, IME_RESTORE_DELAY_MS);
++        });
++    }
++
+     public void openPauseMenuFromController() {
+         runOnUiThread(() -> {
+             if (sessionViewModel == null || isFinishing() || sessionViewModel.getUiState().getShowMenu()
+@@ -639,7 +700,7 @@ public class Emulator extends SDLActivity
+             }
+ 
+             ensurePauseMenuOnTop();
+-            sessionViewModel.openMenu(this, true);
++            sessionViewModel.openMenu(this, false);
+         });
+     }
+ 
+@@ -1120,7 +1181,7 @@ public class Emulator extends SDLActivity
          final boolean initialized = NativeLib.INSTANCE.init(storagePath);
          if (!initialized) {
              Log.e(TAG, "Failed to initialize native session for direct emulator launch");
@@ -110,10 +193,41 @@ index 47b20f0..3b3590a 100644
              }
          }
 diff --git a/android/app/src/main/java/org/vita3k/emulator/overlay/InputOverlay.java b/android/app/src/main/java/org/vita3k/emulator/overlay/InputOverlay.java
-index 51679da..1f4cd85 100644
+index 51679da..8aa0a83 100644
 --- a/android/app/src/main/java/org/vita3k/emulator/overlay/InputOverlay.java
 +++ b/android/app/src/main/java/org/vita3k/emulator/overlay/InputOverlay.java
-@@ -580,9 +580,6 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
+@@ -245,6 +245,30 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
+     }
+   }
+ 
++  /** True if the point is on a virtual button, d-pad or stick. */
++  public boolean hitsControl(int x, int y)
++  {
++    if (mOverlayMask == 0)
++      return false;
++    for (InputOverlayDrawableButton button : overlayButtons)
++      if ((button.getRole() & mOverlayMask) != 0 && button.getBounds().contains(x, y))
++        return true;
++    for (InputOverlayDrawableDpad dpad : overlayDpads)
++      if (dpad.getBounds().contains(x, y))
++        return true;
++    for (InputOverlayDrawableJoystick joystick : overlayJoysticks)
++      if (joystick.getBounds().contains(x, y))
++        return true;
++    return false;
++  }
++
++  /** Short press of Cross, used by tap-to-continue. */
++  public void tapCross()
++  {
++    setButton(ControlId.a, true);
++    postDelayed(() -> setButton(ControlId.a, false), 100);
++  }
++
+   @Override
+   public boolean onTouch(View v, MotionEvent event)
+   {
+@@ -580,9 +604,6 @@ public final class InputOverlay extends SurfaceView implements OnTouchListener
                R.drawable.button_start_pressed, ButtonType.BUTTON_START,
                ControlId.start, OVERLAY_MASK_BASIC, layout, layoutBounds, mScale, mOpacity));
  
@@ -384,10 +498,10 @@ index bbc5971..68fa895 100644
      }
 diff --git a/android/app/src/main/java/org/vita3k/emulator/ui/screens/emulation/GameMenu.kt b/android/app/src/main/java/org/vita3k/emulator/ui/screens/emulation/GameMenu.kt
 new file mode 100644
-index 0000000..4535e73
+index 0000000..74e70f4
 --- /dev/null
 +++ b/android/app/src/main/java/org/vita3k/emulator/ui/screens/emulation/GameMenu.kt
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,177 @@
 +package org.vita3k.emulator.ui.screens.emulation
 +
 +import android.view.View
@@ -478,6 +592,22 @@ index 0000000..4535e73
 +                }
 +                Option("Atur posisi tombol") { session.startControlsEditor(activity) }
 +
++                var tapContinue by remember { mutableStateOf(activity.isTapToContinue) }
++                Row(verticalAlignment = Alignment.CenterVertically) {
++                    Text("Tap layar = lanjut dialog", color = Ink, modifier = Modifier.weight(1f))
++                    Switch(
++                        checked = tapContinue,
++                        onCheckedChange = {
++                            tapContinue = it
++                            activity.setTapToContinue(it)
++                        }
++                    )
++                }
++                Option("Keyboard") {
++                    session.closeMenu(activity)
++                    activity.showGameKeyboard()
++                }
++
 +                Text("Transparansi tombol: ${state.overlayOpacity}%", color = Ink)
 +                Slider(
 +                    value = state.overlayOpacity.toFloat(),
@@ -549,19 +679,6 @@ index 0000000..4535e73
 +        Text(label, fontWeight = FontWeight.Bold)
 +    }
 +}
-diff --git a/android/app/src/main/java/org/vita3k/emulator/ui/viewmodel/EmulationSessionViewModel.kt b/android/app/src/main/java/org/vita3k/emulator/ui/viewmodel/EmulationSessionViewModel.kt
-index c13cbcb..89ef938 100644
---- a/android/app/src/main/java/org/vita3k/emulator/ui/viewmodel/EmulationSessionViewModel.kt
-+++ b/android/app/src/main/java/org/vita3k/emulator/ui/viewmodel/EmulationSessionViewModel.kt
-@@ -98,7 +98,7 @@ class EmulationSessionViewModel(application: Application) : AndroidViewModel(app
-                 true
-             }
-             else -> {
--                openMenu(emulator, pauseGame = false)
-+                openMenu(emulator, pauseGame = true)
-                 true
-             }
-         }
 diff --git a/android/app/src/main/res/drawable-nodpi/cover.jpg b/android/app/src/main/res/drawable-nodpi/cover.jpg
 new file mode 100644
 index 0000000000000000000000000000000000000000..957c1e4771f493897a065d754f35c69dcb7a7400
@@ -4200,6 +4317,26 @@ index ba167ed..c486648 100644
      app::sync_perf_overlay_config(emuenv);
  }
  
+diff --git a/vita3k/config/src/settings.cpp b/vita3k/config/src/settings.cpp
+index 7c0a85e..0e1c106 100644
+--- a/vita3k/config/src/settings.cpp
++++ b/vita3k/config/src/settings.cpp
+@@ -379,6 +379,15 @@ void set_current_config(Config &cfg, const fs::path &config_path, const std::str
+     copy_global_to_current(cfg.current_config, cfg);
+     if (!app_path.empty())
+         load_custom_config(cfg.current_config, config_path, app_path);
++
++    // P4G: setting dikunci, menimpa config global dan custom config
++    auto &cc = cfg.current_config;
++    cc.stretch_the_display_area = true;
++    cc.memory_mapping = "disabled";
++    cc.high_accuracy = false;
++    cc.disable_surface_sync = false;
++    cc.audio_backend = "Cubeb";
++    cc.v_sync = true;
+ }
+ 
+ void copy_current_config_to_global(Config &cfg) {
 diff --git a/vita3k/renderer/src/batch.cpp b/vita3k/renderer/src/batch.cpp
 index 8e90703..488d7bf 100644
 --- a/vita3k/renderer/src/batch.cpp
