@@ -1,0 +1,77 @@
+name: Build P4G Android
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-binary-cache
+      CCACHE_COMPILERCHECK: '%compiler% --version'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: builder
+      - uses: actions/checkout@v4
+        with:
+          repository: Rezaprtmaxyz/Vita3K
+          path: vita
+          fetch-depth: 0
+
+      - name: Pasang patch
+        working-directory: vita
+        run: |
+          sed 's/\r$//' ../builder/patches-vita3k/p4g.patch > /tmp/p4g.patch
+          git apply --3way --ignore-whitespace /tmp/p4g.patch
+          sed -i '/^download_android_strings/a sed -i "/<string /s/>\\([^<]*\\)Vita3K/>\\1Persona 4 Golden/g" android/app/src/main/res/values*/strings.xml' .ci/build-android.sh
+
+      - name: Submodules
+        working-directory: vita
+        run: git submodule update --init --recursive --depth 1 --jobs 8
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-p4g-${{ hashFiles('vita/vcpkg.json') }}
+          restore-keys: vcpkg-p4g-
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          validate-wrappers: false
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Siapkan Android
+        working-directory: vita
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          bash .ci/setup-android.sh
+
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          max-size: 5G
+
+      - name: Build APK
+        working-directory: vita
+        env:
+          SIGNING_STORE_PATH: ${{ github.workspace }}/builder/debug.keystore
+          SIGNING_STORE_PASSWORD: android
+          SIGNING_KEY_ALIAS: androiddebugkey
+          SIGNING_KEY_PASSWORD: android
+          VCPKG_ROOT: /usr/local/share/vcpkg
+        run: bash .ci/build-android.sh artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: P4G-Android
+          path: vita/artifacts/app.apk
+          if-no-files-found: error
